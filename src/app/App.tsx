@@ -6,6 +6,7 @@ import { api, type Unread } from "../lib/api";
 import { useEvent, usePoll, useSettings } from "../lib/hooks";
 import { unreadTotal } from "../lib/unread";
 import { Led } from "../ui/Led";
+import { Spread } from "../ui/Spread";
 import { later } from "../ui/later";
 import { InboxView } from "./Inbox";
 import { TOUR_DONE, tourOpen } from "./tourstate";
@@ -120,7 +121,7 @@ export function App() {
 
   return (
     <div className="app">
-      <TitleBar />
+      <TitleBar busy={tour || !!setup} onStar={() => answerStar(false)} />
       <nav className="rail" aria-label="Sections" inert={tour || !!setup}>
         {NAV.map((n, i) => (
           <Fragment key={n.id}>
@@ -180,7 +181,7 @@ function routeFor(v: string | null): string {
   return v;
 }
 
-function TitleBar() {
+function TitleBar({ busy, onStar }: { busy: boolean; onStar: () => void }) {
   // getCurrentWindow() builds a new object each call; keep one for this bar so
   // the mount effect below runs once, not after every render.
   const [w] = useState(getCurrentWindow);
@@ -198,6 +199,9 @@ function TitleBar() {
         <Led text="ARU" dot={2} label="Aru" color="var(--ink-3)" />
       </span>
       <span className="grow" data-tauri-drag-region />
+      <span className="tb-spread" inert={busy} onDoubleClick={(e) => e.stopPropagation()}>
+        <Spread words onStar={onStar} />
+      </span>
       {/* On a Mac the window has its own traffic lights (tauri.macos.conf.json). */}
       {!IS_MAC && <WinButtons max={max} />}
     </header>
