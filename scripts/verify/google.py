@@ -7,7 +7,8 @@
 A new user presses the button on the notch, "downloads" the key Google makes,
 and signs in; then a second account; then Aru starts again. The browser and
 Google's servers are made up here, so this says nothing about Google's own
-pages. It needs a debug build: a release only ever talks to Google.
+pages. It needs a debug build, so the smoke test (which uses the release build)
+can't run it: a release only ever talks to Google.
 """
 import json
 import os
