@@ -12,6 +12,7 @@ on:
       - src-tauri/src/system/controls.rs
       - src-tauri/src/snippets.rs
       - scripts/verify/mac-tools.py
+      - scripts/verify/mac-page.swift
 
 permissions:
   contents: read

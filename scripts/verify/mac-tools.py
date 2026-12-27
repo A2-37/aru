@@ -1,6 +1,6 @@
 """Uses Snippets, Pin on top and Monitor controls on a real Mac desktop (the
-CI runner), the way a person would: real key presses and clicks, TextEdit to
-type in, Finder to cover it. Run by .github/workflows/tools-smoke.yml.
+CI runner), the way a person would: real key presses and clicks, on two small
+windows of its own (mac-page.swift). Run by .github/workflows/tools-smoke.yml.
 
     python3 scripts/verify/mac-tools.py <path to aru binary> <screenshot dir>
 """
@@ -9,9 +9,12 @@ import ctypes
 import ctypes.util
 import json
 import os
+import plistlib
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 
 ARU, SHOTS = sys.argv[1], sys.argv[2]
@@ -33,6 +36,7 @@ cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
 cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
 cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
 SRC = cg.CGEventSourceCreate(1)
 SHIFT, OPTION, COMMAND = 0x20000, 0x80000, 0x100000
 KEYS = dict(zip("asdfghjklzxcvbnmqwertyuiop", [0, 1, 2, 3, 5, 4, 38, 40, 37, 6, 7, 8, 9, 11, 45, 46, 12, 13, 14, 15, 17, 16, 32, 34, 31, 35]))
@@ -66,11 +70,31 @@ def click(x, y):
     mouse(2, x, y)
 
 
-def script(text):
-    r = subprocess.run(["osascript", "-e", text], capture_output=True, text=True, timeout=60)
-    if r.returncode:
-        print("  osascript:", r.stderr.strip())
-    return r.stdout.rstrip("\n")
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORK = tempfile.mkdtemp()
+
+
+class Page:
+    """A window of a small app of its own (an app bundle: Aru lists only apps)."""
+
+    def __init__(self, name, frame):
+        inside = os.path.join(WORK, f"{name}.app", "Contents", "MacOS")
+        os.makedirs(inside)
+        shutil.copy(os.path.join(WORK, "page"), os.path.join(inside, name))
+        with open(os.path.join(inside, "..", "Info.plist"), "wb") as f:
+            plistlib.dump({"CFBundleExecutable": name, "CFBundleName": name, "CFBundleIdentifier": f"dev.aru.test.{name.lower()}", "CFBundlePackageType": "APPL"}, f)
+        self.p = subprocess.Popen([os.path.join(inside, name)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.do("frame " + " ".join(map(str, frame)))
+
+    def do(self, what):
+        self.p.stdin.write(what + "\n")
+        return self.p.stdout.readline().rstrip("\n")
+
+    def text(self):
+        return json.loads(self.do("get"))[0].replace("\u2028", "\n")
+
+    def active(self):
+        return self.do("active") == "yes"
 
 
 WINDOWS_JS = """
@@ -94,8 +118,22 @@ def copy():
     return next((w[3:] for w in windows() if w[0].lower() == "aru" and w[1] == "Aru pin"), None)
 
 
-def front():
-    return subprocess.run(["osascript", "-e", 'tell application "System Events" to name of first process whose frontmost is true'], capture_output=True, text=True).stdout.strip()
+def pixel(bmp, x, y):
+    """The colour at a point of the screen, from a picture of all of it."""
+    d = open(bmp, "rb").read()
+    at, w, h, bits = (int.from_bytes(d[a:a + 4], "little", signed=True) for a in (10, 18, 22, 28))
+    bits &= 0xFFFF
+    scale = w / cg.CGDisplayPixelsWide(cg.CGMainDisplayID())
+    px, py = int(x * scale), int(y * scale)
+    row = py if h < 0 else h - 1 - py
+    o = at + row * ((w * bits + 31) // 32 * 4) + px * bits // 8
+    if bits == 32:
+        # sips says which byte is which with masks.
+        masks = [int.from_bytes(d[a:a + 4], "little") for a in (54, 58, 62)]
+        v = int.from_bytes(d[o:o + 4], "little")
+        if all(masks):
+            return tuple((v & m) // (m & -m) for m in masks)
+    return d[o + 2], d[o + 1], d[o]
 
 
 def wait(pred, secs):
@@ -137,68 +175,56 @@ def stop(p):
     time.sleep(1)
 
 
-def paper():
-    return script('tell application "TextEdit" to get text of document 1')
-
-
 def fresh():
     """An empty page, with the text cursor in it."""
-    script('tell application "TextEdit"\nactivate\nset text of document 1 to ""\nend tell')
-    time.sleep(0.6)
+    page.do("set")
+    click(500, 450)
+    time.sleep(0.5)
 
 
 def typed(text, want, name):
     fresh()
     write(text)
-    ok = wait(lambda: paper() == want, 6)
-    check(name, ok, "" if ok else f"got {paper()!r}")
+    ok = wait(lambda: page.text() == want, 6)
+    check(name, ok, "" if ok else f"got {page.text()!a}")
 
 
 PHRASE = "12 Example Street, Flat 4\nSecond floor 🙂 thanks"
 ITEMS = json.dumps([{"trigger": ";addr", "text": PHRASE}, {"trigger": ";Q", "text": "loud"}])
 
+subprocess.run(["swiftc", "-O", "-o", os.path.join(WORK, "page"), os.path.join(HERE, "mac-page.swift")], check=True)
 aru = start()
 stop(aru)
 aru = start(snippets_items=ITEMS, snippets_on="1")
+page = Page("Page", (200, 200, 600, 400))
 try:
-    # Plain text, no smart quotes or corrections, so what's typed is what's read.
-    for k in ("NSAutomaticSpellingCorrectionEnabled", "NSAutomaticTextCompletionEnabled"):
-        subprocess.run(["defaults", "write", "-g", k, "-bool", "false"])
-    subprocess.run(["defaults", "write", "com.apple.TextEdit", "RichText", "-int", "0"])
-    page = "/tmp/aru-pin-me.txt"
-    open(page, "w").write("")
-    subprocess.run(["open", "-a", "TextEdit", page])
-    wait(lambda: "TextEdit" in [w[0] for w in windows()], 30)
-    script('tell application "TextEdit" to set bounds of window 1 to {200, 200, 800, 600}')
-
     # ---- Snippets
-    typed("hi ;addr", "hi " + PHRASE.replace("\n", "\u2028"), "a shortcut turns into its text")
-    if results[-1][1] is False:
-        print("  (as typed:", ascii(paper()), ")")
+    typed("hi ;addr", "hi " + PHRASE, "a shortcut turns into its text")
     typed("a ;Q b", "a loud b", "with Shift held for its last key")
     typed("plain words", "plain words", "other typing is left alone")
     fresh()
     write(";ax")
     key(DELETE)
     write("ddr")
-    check("a mistake put right on the way", wait(lambda: paper().startswith("12 Example"), 6), ascii(paper()))
+    check("a mistake put right on the way", wait(lambda: page.text() == PHRASE, 6), ascii(page.text()))
     fresh()
     write(";ad")
     click(500, 450)
     write("dr")
     time.sleep(1.5)
-    check("a click in the middle starts over", paper() == ";addr", ascii(paper()))
+    check("a click in the middle starts over", page.text() == ";addr", ascii(page.text()))
     shot("snippets")
     stop(aru)
     aru = start(snippets_on="0")
     fresh()
     write(";addr")
     time.sleep(1.5)
-    check("switched off, nothing happens", paper() == ";addr", ascii(paper()))
+    check("switched off, nothing happens", page.text() == ";addr", ascii(page.text()))
 
     # ---- Pin on top, from the command bar
-    script('tell application "TextEdit"\nactivate\nset text of document 1 to "PINNED PAGE"\nend tell')
-    time.sleep(1)
+    page.do("set PINNED PAGE")
+    click(500, 450)
+    time.sleep(0.5)
     key(SPACE, OPTION)
     time.sleep(2)
     write("pin")
@@ -209,36 +235,37 @@ try:
     shot("pin-said")
     check("no copy while the window is in full view", copy() is None, str(copy()))
 
-    script('tell application "Finder"\nactivate\nopen home\nset bounds of front window to {100, 150, 900, 700}\nend tell')
+    cover = Page("Cover", (100, 150, 800, 550))
+    cover.do("set COVER")
+    click(120, 500)
     ok = wait(copy, 5)
     time.sleep(0.7)
     at = copy()
     shot("pin-covered")
     check("covered, its copy is on top in the same place", ok and [round(v) for v in at] == [200, 200, 600, 400], str(at))
-    # Real changes show in the copy: its picture isn't the old one.
-    before = open(os.path.join(SHOTS, "pin-covered.png"), "rb").read()
-    script('tell application "TextEdit" to set text of document 1 to "CHANGED BEHIND FINDER"')
-    time.sleep(1.5)
+    page.do("colour red")
+    time.sleep(1)
     shot("pin-live")
-    check("the copy follows what changes", before != open(os.path.join(SHOTS, "pin-live.png"), "rb").read())
+    subprocess.run(["sips", "-s", "format", "bmp", os.path.join(SHOTS, "pin-live.png"), "--out", os.path.join(WORK, "live.bmp")], capture_output=True)
+    r, g, b = pixel(os.path.join(WORK, "live.bmp"), 700, 550)
+    check("the copy follows what changes", r > 180 and g < 130 and b < 130, f"{r},{g},{b}")
 
     click(500, 450)
-    ok = wait(lambda: front() == "TextEdit", 4)
+    ok = wait(page.active, 4)
     gone = wait(lambda: copy() is None, 4)
     time.sleep(1.5)
     shot("pin-clicked")
-    check("clicking the copy brings the window forward", ok and gone and copy() is None, front())
+    check("clicking the copy brings the window forward", ok and gone and copy() is None, f"active {ok}, copy {copy()}")
 
-    script('tell application "Finder" to activate')
+    click(120, 500)
     check("covered again, the copy is back", wait(copy, 5))
-    script('tell application "TextEdit" to set bounds of window 1 to {260, 240, 960, 640}')
-    ok = wait(lambda: (copy() or [0])[0] == 260, 4)
+    page.do("frame 260 240 560 380")
+    ok = wait(lambda: [round(v) for v in copy() or []] == [260, 240, 560, 380], 5)
     time.sleep(1)
     shot("pin-moved")
-    check("it moves and resizes with the window", ok and [round(v) for v in copy()] == [260, 240, 700, 400], str(copy()))
-    script('tell application "TextEdit" to close window 1 saving no')
+    check("it moves and resizes with the window", ok, str(copy()))
+    page.do("close")
     check("closing the window lets it go", wait(lambda: copy() is None, 5))
-    script('tell application "Finder" to close every window')
 
     # ---- Monitor controls: these machines have no screen that can change
     key(SPACE, OPTION)
