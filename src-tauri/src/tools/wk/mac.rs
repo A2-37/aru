@@ -6,7 +6,6 @@
 //! Coordinates are points with the origin at the top left of the main
 //! screen, the way the Accessibility API counts them.
 
-use std::collections::BTreeMap;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -426,28 +425,6 @@ pub fn app_windows() -> Vec<MacWin> {
     out
 }
 
-/// Whether macOS itself draws this process's windows (the window server,
-/// Control Centre...), not an app someone uses. Finder is one.
-fn of_the_system(pid: i32) -> bool {
-    const CORE: &str = "/System/Library/CoreServices/";
-    static KNOWN: Mutex<BTreeMap<i32, bool>> = Mutex::new(BTreeMap::new());
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    // Process numbers come round again, in time.
-    if known.len() > 500 {
-        known.clear();
-    }
-    *known.entry(pid).or_insert_with(|| {
-        let path = bundle_path(pid).or_else(|| {
-            let mut buf = [0u8; 4096];
-            // SAFETY: writes at most as much as it's told there is room for.
-            let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-            (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
-        });
-        // (The window server's own path can be a secret.)
-        path.is_none_or(|p| p.contains("/SkyLight.framework/") || (p.starts_with(CORE) && !p.starts_with(&format!("{CORE}Finder.app"))))
-    })
-}
-
 /// Every window on screen from the front backwards, Aru's own included.
 pub fn stack() -> Vec<Seen> {
     const ON_SCREEN_ONLY: u32 = 1 << 0;
@@ -471,13 +448,10 @@ pub fn stack() -> Vec<Seen> {
             if !a.is_null() {
                 CFNumberGetValue(a, NUMBER_F64, &mut alpha as *mut f64 as *mut c_void);
             }
-            let pid = dict_i64(d, "kCGWindowOwnerPID")? as i32;
-            let layer = dict_i64(d, "kCGWindowLayer")?;
             Some(Seen {
                 number: dict_i64(d, "kCGWindowNumber")? as u32,
-                pid,
-                layer,
-                system: layer == 0 && of_the_system(pid),
+                pid: dict_i64(d, "kCGWindowOwnerPID")? as i32,
+                layer: dict_i64(d, "kCGWindowLayer")?,
                 visible: alpha > 0.05,
                 titled: to_string(CFDictionaryGetValue(d, cfstr("kCGWindowName").0)).is_some_and(|t| !t.is_empty()),
                 rect: Rect { x: r.origin.x.round() as i32, y: r.origin.y.round() as i32, w: r.size.w.round() as i32, h: r.size.h.round() as i32 },
