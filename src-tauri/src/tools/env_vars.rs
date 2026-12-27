@@ -172,6 +172,9 @@ pub mod unix {
 
     const MARKS: (&str, &str) = ("# >>> Aru variables >>>", "# <<< Aru variables <<<");
 
+    /// In the block of a file that wasn't there before Aru.
+    const MADE: &str = "# Aru made this file, and removes it when it's empty.";
+
     pub struct Place {
         pub home: PathBuf,
         /// ~/.config
@@ -373,28 +376,44 @@ pub mod unix {
         Ok(vars)
     }
 
+    /// Whole or not at all: a terminal may open right now. Only for you, as
+    /// people keep keys in variables. The new one starts under a name nothing
+    /// else has.
+    fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let new = path.with_file_name(format!(".aru-{:016x}.new", rand::random::<u64>()));
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        let done = f.write_all(text.as_bytes()).and_then(|_| std::fs::rename(&new, path));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&new);
+        }
+        done
+    }
+
     pub fn write(at: &Place, vars: &[Var]) -> Result<(), String> {
         let (sh, fish) = files(vars);
         let on = !vars.is_empty();
         if on {
             std::fs::create_dir_all(at.config.join("aru")).map_err(|e| e.to_string())?;
-            for (path, text) in [(at.sh(), sh), (at.fish(), fish)] {
-                // Whole or not at all: a terminal may open right now. Only
-                // for you: people keep keys in variables.
-                let new = path.with_extension("new");
-                std::fs::write(&new, text).map_err(|e| e.to_string())?;
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-                std::fs::rename(&new, &path).map_err(|e| e.to_string())?;
+            // (The one Aru reads back comes last.)
+            for (path, text) in [(at.fish(), fish), (at.sh(), sh)] {
+                replace(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         }
         for (path, make, block) in at.readers() {
             if on && !make && !path.exists() {
                 continue;
             }
+            // An empty file can be somebody's own (an empty .bash_profile keeps
+            // bash from reading .profile), so Aru notes in its block which it made.
+            let made = match std::fs::read(&path) {
+                Ok(text) => text.windows(MADE.len()).any(|w| w == MADE.as_bytes()),
+                Err(_) => std::fs::symlink_metadata(&path).is_err(),
+            };
+            let block = if made { block.replacen('\n', &format!("\n{MADE}\n"), 1) } else { block };
             update_marked(&path, on, &block, MARKS).map_err(|e| format!("{}: {e}", path.display()))?;
-            // Made by Aru and empty again.
-            if !on && std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+            if !on && made && std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
                 let _ = std::fs::remove_file(&path);
             }
         }
@@ -617,6 +636,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(home.join(".bashrc")).unwrap(), mine);
         assert!(!home.join(".profile").exists() && !home.join(".config/aru").exists());
         assert_eq!(history(&log, 50).len(), 10);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn files_aru_did_not_make_stay() {
+        use super::unix::*;
+        let home = std::env::temp_dir().join(format!("aru-env-files-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(home.join(".config/aru")).unwrap();
+        let at = Place { home: home.clone(), config: home.join(".config"), zsh: home.clone(), has: |c| c == "zsh" };
+        let var = |v: &str| Some(Var { name: "ARU_X".into(), value: v.into(), expand: false });
+        let log = home.join("log");
+        // One was empty before Aru, one becomes that in the meantime.
+        std::fs::write(home.join(".zshrc"), "").unwrap();
+        std::fs::write(home.join(".config/aru/env.new"), "mine").unwrap();
+        set(&at, None, var("1"), &log).unwrap();
+        set(&at, Some("ARU_X"), var("2"), &log).unwrap();
+        std::fs::write(home.join(".bash_profile"), "").unwrap();
+        assert!(home.join(".profile").exists() && home.join(".zprofile").exists());
+        set(&at, Some("ARU_X"), None, &log).unwrap();
+        for f in [".zshrc", ".bash_profile"] {
+            assert_eq!(std::fs::read_to_string(home.join(f)).as_deref().ok(), Some(""), "{f}");
+        }
+        assert!(!home.join(".profile").exists() && !home.join(".zprofile").exists(), "Aru's own go");
+        let left: Vec<_> = std::fs::read_dir(home.join(".config/aru")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["env.new"]);
+        assert_eq!(std::fs::read_to_string(home.join(".config/aru/env.new")).unwrap(), "mine");
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -69,6 +69,11 @@ describe("paste as keeps what the text means", () => {
     expect(() => pasteAs("json", '{"a":}')).toThrow(/isn't valid JSON/);
   });
 
+  it("keeps both members of a JSON object with the same key", () => {
+    expect(pasteAs("jsonmin", '{"x":1,"x":2}')).toBe('{"x":1,"x":2}');
+    expect(pasteAs("json", '{"x":1,"x":2}')).toBe('{\n  "x": 1,\n  "x": 2\n}');
+  });
+
   it("gives back the exact text from Base64", () => {
     expect(pasteAs("b64dec", "77u/YQ==")).toBe("\ufeffa");
   });

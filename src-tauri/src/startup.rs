@@ -187,15 +187,44 @@ mod entry {
     }
 
     pub(super) fn repair_at(f: &Path, exe: &str) -> Option<String> {
-        match std::fs::read_to_string(f) {
-            Ok(t) if !enabled(&t) => Some("startup is switched off in the desktop's startup apps; leaving it off".into()),
-            // Words the user or the desktop added can stay, as long as it starts this Aru.
-            Ok(t) if t.lines().any(|l| l == format!("Exec={}", command(exe))) => None,
-            _ => Some(match write(f, exe) {
-                Ok(()) => "startup entry written".into(),
-                Err(e) => format!("startup entry could not be written: {e}"),
-            }),
+        let now = match std::fs::read_to_string(f) {
+            Ok(t) if !enabled(&t) => return Some("startup is switched off in the desktop's startup apps; leaving it off".into()),
+            Ok(t) => with_command(&t, &command(exe)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Something is there: not Aru's to write over.
+            Err(e) => return Some(format!("startup entry could not be read, so it's left alone: {e}")),
+        };
+        let done = match now {
+            Some(None) => return None,
+            Some(Some(text)) => std::fs::write(f, text),
+            None => write(f, exe),
+        };
+        Some(match done {
+            Ok(()) => "startup entry written".into(),
+            Err(e) => format!("startup entry could not be written: {e}"),
+        })
+    }
+
+    /// The entry with this command and everything else in it as it was: words
+    /// the user or the desktop added stay. Some(None): it has it already.
+    /// None: it isn't an entry at all, such as an empty file.
+    fn with_command(text: &str, command: &str) -> Option<Option<String>> {
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let head = lines.iter().position(|l| l.trim() == "[Desktop Entry]")?;
+        // Up to the next group: an action's Exec is another command.
+        let end = lines[head + 1..].iter().position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |n| head + 1 + n);
+        let exec = (head + 1..end).find(|i| lines[*i].split_once('=').is_some_and(|(k, _)| k.trim() == "Exec"));
+        if exec.is_some_and(|i| lines[i].split_once('=').is_some_and(|(_, v)| v.trim() == command)) {
+            return Some(None);
         }
+        let new = format!("Exec={command}\n");
+        let mut out = lines[..exec.unwrap_or(head + 1)].concat();
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out += &new;
+        out += &lines[exec.map_or(head + 1, |i| i + 1)..].concat();
+        Some(Some(out))
     }
 
     /// As an Exec line wants it: quoted if need be, and % doubled.
@@ -495,6 +524,23 @@ mod tests {
         std::fs::write(&f, &off).unwrap();
         assert!(repair_at(&f, "/opt/aru").is_some_and(|w| w.contains("leaving it off")));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), off, "switched off elsewhere stays off");
+        // Moved: only the command changes, and only the entry's own.
+        let mine = |exe: &str| format!("# mine\n[Desktop Entry]\nType=Application\nExec={exe} --background\nOnlyShowIn=KDE;\nX-GNOME-Autostart-Delay=30\nActions=Open;\n\n[Desktop Action Open]\nExec=/new --background\n");
+        std::fs::write(&f, mine("/old")).unwrap();
+        assert!(repair_at(&f, "/new").is_some());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), mine("/new"));
+        assert_eq!(repair_at(&f, "/new"), None);
+        for (was, now) in [("[Desktop Entry]", "[Desktop Entry]\nExec=/new --background\n"), ("[Desktop Entry]\nExec=/old", "[Desktop Entry]\nExec=/new --background\n")] {
+            std::fs::write(&f, was).unwrap();
+            repair_at(&f, "/new");
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), now);
+        }
+        std::fs::write(&f, [0xFF, 1]).unwrap();
+        assert!(repair_at(&f, "/new").is_some_and(|w| w.contains("left alone")));
+        assert_eq!(std::fs::read(&f).unwrap(), [0xFF, 1]);
+        std::fs::write(&f, "").unwrap();
+        assert!(repair_at(&f, "/new").is_some_and(|w| w.contains("written")));
+        assert_eq!(repair_at(&f, "/new"), None);
         assert_eq!((entry::off_at(&f), entry::off_at(&f)), (Ok(()), Ok(())), "off already is fine");
         assert!(entry::off_at(f.parent().unwrap()).is_err(), "it's still there");
         std::fs::remove_dir_all(f.parent().unwrap().parent().unwrap()).unwrap();
