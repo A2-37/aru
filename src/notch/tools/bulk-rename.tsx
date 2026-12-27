@@ -23,9 +23,13 @@ type Opts = {
   number_pad: number;
 };
 type PlanItem = { from: string; to: string; name_from: string; name_to: string; changed: boolean; problem: string | null };
-type Done = { from: string; to: string };
+/** What was looked at, with what: Rename does exactly this. `old`: the options
+ *  changed since to ones that don't work. */
+type Plan = { items: PlanItem[]; left_out: number; opts: Opts; old?: boolean };
+type Done = { from: string; to: string; id: string | null };
 type Outcome = { renamed: Done[]; failed: [string, string][] };
 
+const NONE: PlanItem[] = [];
 const DEFAULTS: Opts = { find: "", replace: "", regex: false, match_case: false, all: true, scope: "name", case: "", number: false, number_start: 1, number_pad: 2 };
 
 const usePaths = createSession<string[]>([]);
@@ -62,7 +66,8 @@ function BulkRename({ flash }: ToolCtx) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const o = useMemo<Opts>(() => ({ ...DEFAULTS, ...saved, ...typed }), [JSON.stringify(saved), typed]);
   const [inside, setInside] = useState(false);
-  const [plan, setPlan] = useState<PlanItem[]>([]);
+  const [seen, setSeen] = useState<Plan | null>(null);
+  const plan = seen?.items ?? NONE;
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useLast();
@@ -76,17 +81,19 @@ function BulkRename({ flash }: ToolCtx) {
 
   // Live preview, a moment after typing stops.
   useEffect(() => {
-    if (!paths.length) return setPlan([]);
+    if (!paths.length) return setSeen(null);
     let live = true;
     const t = window.setTimeout(() => {
-      ft<PlanItem[]>("bulk-rename", "preview", { paths, opts: o, into_folders: inside })
+      ft<Omit<Plan, "opts">>("bulk-rename", "preview", { paths, opts: o, into_folders: inside })
         .then((p) => {
           if (!live) return;
-          setPlan(p);
+          setSeen({ ...p, opts: o });
           setErr(null);
         })
         .catch((e) => {
-          if (live) setErr(errText(e));
+          if (!live) return;
+          setErr(errText(e));
+          setSeen((s) => s && { ...s, old: true });
         });
     }, 180);
     return () => {
@@ -100,11 +107,12 @@ function BulkRename({ flash }: ToolCtx) {
   const shown = useMemo(() => plan.slice(0, 400), [plan]);
 
   const apply = async () => {
+    if (!seen) return;
     setBusy(true);
     try {
-      const out = await ft<Outcome>("bulk-rename", "apply", { paths, opts: o, into_folders: inside });
+      const out = await ft<Outcome>("bulk-rename", "apply", { paths: plan.map((p) => p.from), opts: seen.opts });
       setLast(out);
-      void setSaved(o);
+      void setSaved(seen.opts);
       // The list now holds the new names (folders stay as they were).
       if (!inside) {
         const moved = new Map(out.renamed.map((d) => [d.from, d.to]));
@@ -143,7 +151,7 @@ function BulkRename({ flash }: ToolCtx) {
             <Undo2 /> Undo
           </button>
         )}
-        <button className="btn sm primary" onClick={apply} disabled={busy || changing === 0}>
+        <button className="btn sm primary" onClick={apply} disabled={busy || changing === 0 || seen?.old}>
           {busy ? <Spinner size={14} /> : <Replace />} Rename {changing || ""}
         </button>
       </PathPicker>
@@ -180,6 +188,7 @@ function BulkRename({ flash }: ToolCtx) {
         )}
       </div>
       {err && <Notice>{err}</Notice>}
+      {!!seen?.left_out && <Notice>That's a lot of files. These are the first {plan.length.toLocaleString()}; {seen.left_out.toLocaleString()} more won't be renamed.</Notice>}
       {last && last.failed.length > 0 && (
         <Notice>
           {last.failed.slice(0, 3).map(([p, why]) => `${p.split(/[\\/]/).pop()}: ${why}`).join(" · ")}

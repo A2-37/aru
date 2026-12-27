@@ -21,7 +21,8 @@ pub struct Device {
     pub name: String,
     /// 0..=100. The emptier bud, for a pair of them.
     pub battery: u8,
-    /// Each part of a set: "Left 80%, right 75%, case 50%".
+    /// Each part of a set: "Left 80%, right 75%, case 50%". Also said when
+    /// only one is known, as `battery` isn't about the whole set then.
     pub parts: Option<String>,
 }
 
@@ -152,7 +153,10 @@ impl Tracker {
             if d.battery <= LOW && !k.warned {
                 k.warned = true;
                 k.announced = Some(now);
-                text = Some(format!("Battery low: {}% left", d.battery));
+                text = Some(match d.parts.as_deref().filter(|p| !p.contains(',')) {
+                    Some(only) => format!("Battery low: {}", only.to_lowercase()),
+                    None => format!("Battery low: {}% left", d.battery),
+                });
             }
             out.extend(text.map(news));
         }
@@ -160,7 +164,8 @@ impl Tracker {
     }
 }
 
-/// How often to look again while something is connected.
+/// How often to look again while something is connected. A Mac doesn't say
+/// when a mouse or keyboard connects, so there also while nothing is.
 const RECHECK: Option<Duration> = if cfg!(target_os = "linux") { None } else { Some(Duration::from_secs(if cfg!(windows) { 300 } else { 600 })) };
 /// Connecting takes a moment. Windows can be asked cheaply, so there the first
 /// look is early and a few more follow in case it was too early; on a Mac each
@@ -184,7 +189,7 @@ pub fn start(app: &AppHandle) {
         let mut starting = true;
         loop {
             // `tx` lives here too, so the channel never closes.
-            let woke = match if tracker.waiting() { Some(SOON) } else if asks > 0 { Some(AGAIN) } else if connected { RECHECK } else { None } {
+            let woke = match if tracker.waiting() { Some(SOON) } else if asks > 0 { Some(AGAIN) } else if connected || cfg!(target_os = "macos") { RECHECK } else { None } {
                 Some(d) => rx.recv_timeout(d) != Err(RecvTimeoutError::Timeout),
                 None => rx.recv().is_ok(),
             };
@@ -407,12 +412,12 @@ fn from_profiler(json: &str) -> Scan {
     for (name, d) in adapters.filter_map(|a| a["device_connected"].as_array()).flatten().filter_map(|d| d.as_object()).flatten() {
         let level = |part: &str| d[format!("device_batteryLevel{part}")].as_str()?.trim_end_matches('%').trim().parse::<u8>().ok().filter(|p| *p <= 100);
         let (left, right, case) = (level("Left"), level("Right"), level("Case"));
-        let Some(battery) = level("Main").or_else(|| left.into_iter().chain(right).min()) else {
-            out.silent = true;
-            continue;
-        };
+        let buds = left.into_iter().chain(right).min().or_else(|| level("Main"));
+        // With only the case known, the buds may still say theirs.
+        out.silent |= buds.is_none();
+        let Some(battery) = buds.or(case) else { continue };
         let parts: Vec<String> = [("left", left), ("right", right), ("case", case)].into_iter().filter_map(|(n, p)| Some(format!("{n} {}%", p?))).collect();
-        let parts = (parts.len() > 1).then(|| parts.join(", ")).map(|p| p[..1].to_uppercase() + &p[1..]);
+        let parts = (parts.len() > 1 || (!parts.is_empty() && (level("Main").is_none() || buds < level("Main")))).then(|| parts.join(", ")).map(|p| p[..1].to_uppercase() + &p[1..]);
         out.found.push(Device { id: d["device_address"].as_str().unwrap_or(name).to_string(), name: name.clone(), battery, parts });
     }
     out
@@ -455,22 +460,49 @@ mod imp {
 
     /// BlueZ says when a device connects and when its level changes.
     pub fn watch(tx: Sender<()>) {
-        std::thread::spawn(move || {
-            if let Err(e) = listen(&tx) {
-                crate::life::log(&format!("devices: no Bluetooth news on this system ({e})"));
-            }
-        });
+        std::thread::spawn(move || keep_listening(|again| listen(&tx, again), std::thread::sleep));
     }
 
-    fn listen(tx: &Sender<()>) -> zbus::Result<()> {
+    /// Listens again whenever that ends, at first soon and then every five
+    /// minutes: the bus can be late, or restarted. `listen` gets whether this
+    /// is a later try, and says false when nobody wants to know any more.
+    pub(super) fn keep_listening(mut listen: impl FnMut(bool) -> zbus::Result<bool>, mut sleep: impl FnMut(Duration)) {
+        const FIRST: Duration = Duration::from_secs(5);
+        const MOST: Duration = Duration::from_secs(300);
+        let (mut wait, mut again) = (FIRST, false);
+        loop {
+            let began = Instant::now();
+            let why = match listen(again) {
+                Ok(false) => return,
+                Ok(true) => "it ended".to_string(),
+                Err(e) => e.to_string(),
+            };
+            if began.elapsed() > MOST {
+                wait = FIRST;
+            }
+            if wait == FIRST {
+                crate::life::log(&format!("devices: no Bluetooth news for now ({why})"));
+            }
+            sleep(wait);
+            wait = (wait * 2).min(MOST);
+            again = true;
+        }
+    }
+
+    fn listen(tx: &Sender<()>, again: bool) -> zbus::Result<bool> {
         let bus = Connection::system()?;
         let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(BLUEZ)?.build();
-        for m in MessageIterator::for_match_rule(rule, &bus, Some(64))? {
+        let news = MessageIterator::for_match_rule(rule, &bus, Some(64))?;
+        // Something may have come or gone in between.
+        if again && tx.send(()).is_err() {
+            return Ok(false);
+        }
+        for m in news {
             if matters(&m?) && tx.send(()).is_err() {
-                break;
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// While something is searching for devices, BlueZ reports the signal
@@ -662,6 +694,40 @@ mod tests {
         assert_eq!((s.found[1].name.as_str(), s.found[1].battery, s.found[1].parts.clone()), ("Magic Mouse", 62, None));
         assert!(s.silent);
         assert_eq!(from_profiler("not json"), Scan::default());
+    }
+
+    #[test]
+    fn mac_sets_with_some_parts_known() {
+        let one = |levels: &str| {
+            let mut s = from_profiler(&format!(r#"{{"SPBluetoothDataType":[{{"device_connected":[{{"B":{{{levels}}}}}]}}]}}"#));
+            let d = s.found.remove(0);
+            (d.battery, d.parts, s.silent)
+        };
+        let main = r#""device_batteryLevelMain":"75%","device_batteryLevelLeft":"10%","device_batteryLevelRight":"80%""#;
+        assert_eq!(one(main), (10, Some("Left 10%, right 80%".into()), false), "the emptier bud, not the set's own number");
+        assert_eq!(one(r#""device_batteryLevelCase":"80%""#), (80, Some("Case 80%".into()), true));
+        assert_eq!(one(r#""device_batteryLevelLeft":"42%""#), (42, Some("Left 42%".into()), false));
+        let case = Device { parts: Some("Case 9%".into()), ..dev("Buds", 9) };
+        let mut t = Tracker::new(Duration::ZERO);
+        assert_eq!(said(t.step(&on(&[case]), Instant::now(), false)), ["Buds: Battery low: case 9%"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lost_bus_is_listened_to_again() {
+        let (mut tries, mut waits) = (Vec::new(), Vec::new());
+        imp::keep_listening(
+            |again| {
+                tries.push(again);
+                match tries.len() {
+                    1 => Err(zbus::Error::InvalidReply),
+                    n => Ok(n < 9),
+                }
+            },
+            |d| waits.push(d.as_secs()),
+        );
+        assert_eq!(tries.iter().filter(|again| **again).count(), 8);
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
     }
 
     /// What is connected to this computer right now.

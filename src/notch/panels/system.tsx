@@ -410,7 +410,8 @@ function BluetoothBatteries() {
           <li key={d.id} title={d.parts ?? undefined}>
             <span className="truncate">{d.name}</span>
             <Meter value={d.battery} label={`${d.name} battery`} hot={101} />
-            <span className="num faint">{d.battery}%</span>
+            {/* With one part of a set known, that isn't the level of the whole. */}
+            <span className="num faint">{d.parts && !d.parts.includes(",") ? d.parts : `${d.battery}%`}</span>
           </li>
         ))}
       </ul>

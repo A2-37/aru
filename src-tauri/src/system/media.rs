@@ -29,7 +29,13 @@ pub struct NowPlaying {
 
 impl NowPlaying {
     pub fn track_key(&self) -> String {
-        format!("{}\u{1f}{}\u{1f}{}", self.app, self.title, self.artist)
+        format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", self.app, self.title, self.artist, self.album)
+    }
+
+    /// The same track, where one of the two readings came before the player
+    /// had named the album.
+    fn same_but_album(&self, other: &NowPlaying) -> bool {
+        (&self.app, &self.title, &self.artist) == (&other.app, &other.title, &other.artist) && self.album != other.album && (self.album.is_empty() || other.album.is_empty())
     }
 }
 
@@ -103,6 +109,12 @@ impl Tracker {
         now: std::time::Instant,
     ) -> Step {
         let mut out = Step::default();
+        if let (Some(old), Some(new)) = (&self.last, &probe) {
+            if old.same_but_album(new) {
+                let (old, new) = (old.track_key(), new.track_key());
+                self.rename(&old, &new);
+            }
+        }
         let np = probe.map(|mut n| {
             let key = n.track_key();
             n.art = match self.art.iter_mut().find(|a| a.key == key) {
@@ -153,6 +165,13 @@ impl Tracker {
             out.emit = Some(np);
         }
         out
+    }
+
+    /// What is known about a track now goes by its fuller name.
+    fn rename(&mut self, old: &str, new: &str) {
+        let seen = self.seen.iter_mut().map(|s| &mut s.1);
+        let names = self.art.iter_mut().map(|a| &mut a.key).chain(self.alerted.iter_mut().map(|a| &mut a.0)).chain(seen).chain([&mut self.last_key]);
+        names.filter(|n| *n == old).for_each(|n| *n = new.to_string());
     }
 
     /// Takes back time that was counted before the song was playing. Spotify
@@ -507,6 +526,7 @@ mod imp {
             playing: status.contains("Playing"),
             art: get("mpris:artUrl"),
             position_s: Some(position as f64 / 1e6),
+            rate: all.get("Rate").and_then(|v| f64::try_from(v).ok()).and_then(super::odd_rate),
             duration_s: meta.get("mpris:length").and_then(|v| whole(v)).map(|us| us as f64 / 1e6).filter(|d| *d > 0.0),
             ..Default::default()
         }))
@@ -561,6 +581,7 @@ mod imp {
         let mut np = parse_mpris(&meta)?;
         np.playing = status.contains("Playing");
         np.position_s = prop(dest, "Position").and_then(|p| super::gvariant_int(&p)).map(|us| us as f64 / 1e6);
+        np.rate = prop(dest, "Rate").and_then(|r| super::odd_rate(r.trim().strip_prefix("(<")?.split('>').next()?.parse().ok()?));
         Some(np)
     }
 
@@ -588,32 +609,42 @@ mod imp {
     }
 
     fn now_playing_on(bus: Option<&Connection>, with_art: bool) -> Option<NowPlaying> {
+        pick(bus, with_art).map(|(_, np)| np)
+    }
+
+    /// The player on show and its name on the bus: the one playing, else the
+    /// first paused one. The buttons use the same one.
+    fn pick(bus: Option<&Connection>, with_art: bool) -> Option<(String, NowPlaying)> {
         let mut paused = None;
         for p in bus.and_then(names).unwrap_or_else(players) {
             let Some(np) = read(bus, &p, with_art) else { continue };
             if np.playing {
-                return Some(np);
+                return Some((p, np));
             }
-            paused.get_or_insert(np);
+            paused.get_or_insert((p, np));
         }
         paused
     }
 
     pub fn control(action: &str) -> Result<(), String> {
+        control_on(bus().as_ref(), action)
+    }
+
+    fn control_on(bus: Option<&Connection>, action: &str) -> Result<(), String> {
         let method = match action {
-            "toggle" => "org.mpris.MediaPlayer2.Player.PlayPause",
-            "next" => "org.mpris.MediaPlayer2.Player.Next",
-            "prev" => "org.mpris.MediaPlayer2.Player.Previous",
+            "toggle" => "PlayPause",
+            "next" => "Next",
+            "prev" => "Previous",
             _ => return Err("unknown media action".into()),
         };
-        let list = players();
-        // The one playing, else the first paused one.
-        let target = list
-            .iter()
-            .find(|p| prop(p, "PlaybackStatus").is_some_and(|s| s.contains("Playing")))
-            .or_else(|| list.iter().find(|p| prop(p, "PlaybackStatus").is_some_and(|s| s.contains("Paused"))))
-            .ok_or("Nothing is playing.")?;
-        call(target, method, &[]).map(|_| ())
+        let (dest, _) = pick(bus, false).ok_or("Nothing is playing.")?;
+        const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+        match bus.map(|b| b.call_method(Some(dest.as_str()), "/org/mpris/MediaPlayer2", Some(PLAYER), method, &())) {
+            Some(Ok(_)) => Ok(()),
+            // It was asked: once more would be a second press.
+            Some(Err(e)) if timed_out(&e) || matches!(e, zbus::Error::MethodError(..)) => Err(e.to_string()),
+            _ => call(&dest, &format!("{PLAYER}.{method}"), &[]).map(|_| ()),
+        }
     }
 
     #[cfg(test)]
@@ -626,6 +657,7 @@ mod imp {
             status: &'static str,
             title: &'static str,
             asked: Arc<AtomicUsize>,
+            pressed: Arc<Mutex<Vec<String>>>,
         }
 
         #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
@@ -648,6 +680,16 @@ mod imp {
             fn position(&self) -> i64 {
                 1_500_000
             }
+            #[zbus(property)]
+            fn rate(&self) -> f64 {
+                if self.title == "Later" { 1.0 } else { 2.0 }
+            }
+            fn play_pause(&self) {
+                self.pressed.lock().unwrap().push(format!("{} toggle", self.title));
+            }
+            fn next(&self) {
+                self.pressed.lock().unwrap().push(format!("{} next", self.title));
+            }
         }
 
         /// On a bus of its own that `gdbus` isn't told about, so an answer
@@ -660,20 +702,28 @@ mod imp {
             let mut address = String::new();
             std::io::BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
             let connect = || Builder::address(address.trim()).unwrap();
-            let asked = Arc::new(AtomicUsize::new(0));
+            let (asked, pressed) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
             let player = |name: &str, status, title| {
-                let p = Player { status, title, asked: asked.clone() };
+                let p = Player { status, title, asked: asked.clone(), pressed: pressed.clone() };
                 connect().name(format!("{PREFIX}{name}")).unwrap().serve_at("/org/mpris/MediaPlayer2", p).unwrap().build().unwrap()
             };
             let bus = connect().method_timeout(PATIENCE).build().unwrap();
             assert_eq!(now_playing_on(Some(&bus), true), None);
+            assert_eq!(control_on(Some(&bus), "next"), Err("Nothing is playing.".into()));
             let _stopped = player("vlc", "Stopped", "Old");
             let _paused = player("firefox.instance_1", "Paused", "Later");
             assert_eq!(now_playing_on(Some(&bus), true).map(|n| (n.app, n.title, n.playing)), Some(("Firefox".into(), "Later".into(), false)));
+            assert_eq!(now_playing_on(Some(&bus), true).unwrap().rate, None);
+            // Says it plays, but not what: it isn't on show, so the buttons leave it alone too.
+            let _nameless = player("aaa", "Playing", "");
+            control_on(Some(&bus), "toggle").unwrap();
             let playing = player("spotify", "Playing", "It's\nOn \\ \"air\"");
             let np = now_playing_on(Some(&bus), true).unwrap();
             assert_eq!((np.app.as_str(), np.title.as_str(), np.artist.as_str(), np.playing), ("Spotify", "It's On \\ \"air\"", "Band", true));
             assert_eq!((np.position_s, np.duration_s, np.art.as_deref()), (Some(1.5), Some(200.0), Some("https://example.com/a.png")));
+            assert_eq!(np.rate, Some(2.0));
+            control_on(Some(&bus), "next").unwrap();
+            assert_eq!(*pressed.lock().unwrap(), ["Later toggle", "It's\nOn \\ \"air\" next"]);
             assert_eq!(now_playing_on(Some(&bus), false).unwrap().art, None);
             // One question a look, not one a detail.
             asked.store(0, Ordering::SeqCst);
@@ -684,6 +734,12 @@ mod imp {
             let _ = daemon.wait();
         }
     }
+}
+
+/// A playback speed worth passing on: a known one that isn't normal.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn odd_rate(rate: f64) -> Option<f64> {
+    ((0.1..=10.0).contains(&rate) && rate != 1.0).then_some(rate)
 }
 
 /// The type of a picture from its first bytes; None if it isn't one.
@@ -925,6 +981,21 @@ mod tests {
         t.step(Some(fast(0.0)), || None, t0 + Duration::from_secs(5));
         assert_eq!(t.step(Some(fast(8.0)), || None, t0 + Duration::from_secs(9)).emit, None);
         assert!(t.step(Some(fast(20.0)), || None, t0 + Duration::from_secs(10)).emit.is_some(), "a seek");
+    }
+
+    #[test]
+    fn tracker_tells_albums_apart() {
+        let t0 = std::time::Instant::now();
+        let at = |s| t0 + std::time::Duration::from_secs(s);
+        let intro = |album: &str, pos| NowPlaying { album: album.into(), ..track("Intro", pos) };
+        let mut t = Tracker::default();
+        assert!(t.step(Some(intro("", 0.0)), || Some("a".into()), at(0)).alert.is_some());
+        // The album's name comes a moment later: still the same track.
+        let late = t.step(Some(intro("A", 1.0)), || panic!("known already"), at(1));
+        assert!(late.alert.is_none() && late.emit.flatten().is_some_and(|n| n.album == "A"));
+        let other = t.step(Some(intro("B", 0.0)), || Some("b".into()), at(2));
+        assert_eq!(other.alert.and_then(|n| n.art).as_deref(), Some("b"));
+        assert_eq!(t.step(Some(intro("A", 0.0)), || panic!("kept"), at(3)).emit.flatten().and_then(|n| n.art).as_deref(), Some("a"));
     }
 
     #[test]

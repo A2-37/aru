@@ -11,7 +11,7 @@ import type { ToolCtx, ToolDef } from "./types";
 // Owner: thread "Build file tools". Native side: src-tauri/src/tools/file_in_use.rs.
 
 type Holder = { pid: number; name: string; exe: string | null; files: string[]; can_end: boolean };
-type Report = { holders: Holder[]; checked: number; truncated: boolean };
+type Report = { holders: Holder[]; checked: number; truncated: boolean; cut: boolean; partial: string | null };
 
 const usePaths = createSession<string[]>([]);
 
@@ -79,6 +79,7 @@ function FileInUse({ flash }: ToolCtx) {
         </div>
       )}
       {shownErr && <Notice>{shownErr}</Notice>}
+      {rep?.partial && !busy && <Notice>Some apps may be missing here: {rep.partial}</Notice>}
       {paths.length === 0 ? (
         <PickArea
           icon={FileLock}
@@ -92,8 +93,9 @@ function FileInUse({ flash }: ToolCtx) {
           <ShieldCheck width={26} height={26} />
           <p>Nothing has {paths.length === 1 ? "it" : "them"} open.</p>
           <p className="faint">
-            Checked {rep.checked} {rep.checked === 1 ? "file" : "files"}
-            {rep.truncated ? " (the first 5,000)" : ""}.{IS_MAC || IS_LINUX ? "" : " If Windows still refuses, try again in a few seconds."}
+            Checked {rep.cut ? "the first " : rep.truncated ? "over " : ""}
+            {rep.checked.toLocaleString()} {rep.checked === 1 ? "file" : "files"}
+            {rep.cut ? ", and there are more" : ""}.{IS_MAC || IS_LINUX ? "" : " If Windows still refuses, try again in a few seconds."}
           </p>
         </div>
       ) : (
