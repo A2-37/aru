@@ -19,15 +19,22 @@ case $m in
 esac
 bad=0 n=0
 # Each line: the command, its usual package, the distributions' other names.
-while IFS='|' read -r cmd usual others; do
+while IFS=$'\t' read -r cmd usual others; do
   pkg=$usual
   for o in $others; do [ "${o%%:*}" = $id ] && pkg=${o#*:}; done
   [ "$pkg" = - ] && continue
+  n=$((n + 1))
+  # "a|b" is a, or b on versions without a; "a%b" is both.
+  case $pkg in *'|'*)
+    ok=0
+    for p in ${pkg//|/ }; do there "$p" && ok=1; done
+    [ $ok = 1 ] || { echo "FAIL  $cmd: $id has none of $pkg"; bad=1; }
+    continue ;;
+  esac
   for p in ${pkg//%/ }; do
-    n=$((n + 1))
     there "$p" || { echo "FAIL  $cmd: $id has no $p"; bad=1; }
   done
-done < <(sed -n '/^pub const LINUX/,/^];/s/^ *("\([^"]*\)", "\([^"]*\)", "\([^"]*\)").*/\1|\2|\3/p' "$table")
+done < <(sed -n '/^pub const LINUX/,/^];/s/^ *("\([^"]*\)", "\([^"]*\)", "\([^"]*\)").*/\1\t\2\t\3/p' "$table")
 [ $n -gt 50 ] || { echo "FAIL  only read $n packages from the table"; bad=1; }
 [ $bad = 0 ] && echo "PASS  all $n packages are in $id"
 exit $bad

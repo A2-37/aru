@@ -234,7 +234,13 @@ pub mod unix {
         format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
     }
 
+    /// Aru's own note that a terminal has them all (see `files`).
+    const STAMP: &str = "ARU_ENV";
+
     pub fn valid(v: &Var) -> Result<(), String> {
+        if v.name == STAMP {
+            return Err(format!("Aru uses {STAMP} itself. Pick another name"));
+        }
         let mut c = v.name.chars();
         if !c.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') || !c.all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err("Use letters, numbers and _ in the name, starting with a letter".into());
@@ -294,13 +300,39 @@ pub mod unix {
         out
     }
 
+    /// The names, if some use each other in a circle ("A uses B, B uses A"):
+    /// none of them could come first. Using itself is fine, as PATH does.
+    fn circle(vars: &[Var]) -> Option<Vec<String>> {
+        let uses = |name: &str| -> Vec<String> {
+            let found = vars.iter().find(|v| v.name == name).map(|v| refers(&v.value)).unwrap_or_default();
+            found.into_iter().filter(|n| n != name && vars.iter().any(|v| v.name == *n)).collect()
+        };
+        fn follow(at: &str, path: &mut Vec<String>, done: &mut Vec<String>, uses: &dyn Fn(&str) -> Vec<String>) -> bool {
+            if let Some(i) = path.iter().position(|p| p == at) {
+                path.drain(..i);
+                return true;
+            }
+            if done.iter().any(|d| d == at) {
+                return false;
+            }
+            path.push(at.to_string());
+            if uses(at).iter().any(|n| follow(n, path, done, uses)) {
+                return true;
+            }
+            done.extend(path.pop());
+            false
+        }
+        let (mut path, mut done) = (Vec::new(), Vec::new());
+        vars.iter().any(|v| follow(&v.name, &mut path, &mut done, &uses)).then_some(path)
+    }
+
     /// One that uses another comes after it.
     fn in_order(vars: &[Var]) -> Vec<Var> {
         let mut left: Vec<Var> = vars.to_vec();
         let mut out = Vec::new();
         while !left.is_empty() {
             let ready = left.iter().position(|v| !refers(&v.value).iter().any(|n| *n != v.name && left.iter().any(|o| o.name == *n)));
-            // Two that use each other: as they come.
+            // (Two that use each other, from before `circle`: as they come.)
             out.push(left.remove(ready.unwrap_or(0)));
         }
         out
@@ -395,6 +427,10 @@ pub mod unix {
             now.retain(|x| x.name != v.name);
             now.push(Var { expand: false, ..v.clone() });
             log(&v.name.clone(), find(&v.name), Some(v));
+        }
+        // (Older ones that go round already can still be changed one by one.)
+        if let Some(names) = circle(&now).filter(|_| circle(&was).is_none()) {
+            return Err(format!("{} use each other, so none of them would get a value", names.join(" and ")));
         }
         write(at, &now)?;
         for c in &changes {
@@ -534,6 +570,9 @@ mod tests {
         set(&at, None, var("PATH", "${ARU_BIN}:$PATH:~/last"), &log).unwrap();
         assert!(set(&at, None, var("PATH", "/usr/bin"), &log).is_err());
         assert!(set(&at, None, var("A-B", "1"), &log).is_err());
+        assert!(set(&at, None, var("ARU_ENV", "mine"), &log).is_err(), "Aru's own");
+        assert!(set(&at, None, var("ARU_LOOP", "$ARU_LOOP:x"), &log).is_ok_and(|_| set(&at, Some("ARU_LOOP"), None, &log).is_ok()), "itself is fine");
+        assert_eq!(set(&at, Some("ARU_ROOT"), var("ARU_ROOT", "$ARU_BIN/up"), &log), Err("ARU_BIN and ARU_ROOT use each other, so none of them would get a value".into()));
         assert_eq!(read(&at).unwrap().iter().find(|v| v.name == "ARU_ODD").unwrap().value, odd);
 
         let h = home.to_string_lossy().into_owned();
@@ -577,7 +616,7 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(home.join(".bashrc")).unwrap(), mine);
         assert!(!home.join(".profile").exists() && !home.join(".config/aru").exists());
-        assert_eq!(history(&log, 50).len(), 8);
+        assert_eq!(history(&log, 50).len(), 10);
         let _ = std::fs::remove_dir_all(&home);
     }
 
