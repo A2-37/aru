@@ -770,17 +770,17 @@ fn codex_hooks_path() -> Option<PathBuf> {
     Some(codex_dir()?.join("hooks.json"))
 }
 
-/// Codex's hooks.json as an object; an empty one when there is no file.
-fn read_codex_hooks(path: &Path) -> Result<(Option<String>, Value), String> {
+/// An agent's hooks.json as an object; an empty one when there is no file.
+fn read_hooks(path: &Path, app: &str) -> Result<(Option<String>, Value), String> {
     let text = match read_settings(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, serde_json::json!({}))),
-        Err(e) => return Err(format!("could not read Codex's hooks.json: {e}")),
+        Err(e) => return Err(format!("could not read {app}'s hooks.json: {e}")),
     };
     if text.trim().is_empty() {
         return Ok((Some(text), serde_json::json!({})));
     }
-    let v: Value = serde_json::from_str(&text).ok().filter(Value::is_object).ok_or("Codex's hooks.json is not valid JSON; not touching it")?;
+    let v: Value = serde_json::from_str(&text).ok().filter(Value::is_object).ok_or_else(|| format!("{app}'s hooks.json is not valid JSON; not touching it"))?;
     Ok((Some(text), v))
 }
 
@@ -794,7 +794,7 @@ fn connect_codex_at(path: &Path, exe: &str, windows: bool) -> Result<bool, Strin
     if !path.parent().is_some_and(Path::is_dir) {
         return Err("Codex isn't set up on this computer yet. Install it, run it once, then try again.".into());
     }
-    let (text, mut v) = read_codex_hooks(path)?;
+    let (text, mut v) = read_hooks(path, "Codex")?;
     if crate::agents::codex_hooks_current(&v, exe, windows) {
         return Ok(false);
     }
@@ -813,7 +813,7 @@ pub fn disconnect_codex() -> Result<(), String> {
 }
 
 fn disconnect_codex_at(path: &Path) -> Result<(), String> {
-    let (Some(text), mut v) = read_codex_hooks(path)? else { return Ok(()) };
+    let (Some(text), mut v) = read_hooks(path, "Codex")? else { return Ok(()) };
     let before = v.clone();
     let obj = v.as_object_mut().ok_or("not an object")?;
     crate::agents::remove_hooks(obj);
@@ -824,6 +824,27 @@ fn disconnect_codex_at(path: &Path) -> Result<(), String> {
         return fs::remove_file(path).map_err(|e| e.to_string());
     }
     backup_settings(path, &text).map_err(|e| format!("could not back up Codex's hooks: {e}"))?;
+    save_settings(path, &v)
+}
+
+/// Change an agent's hooks.json, after a backup. Nothing is written when it
+/// stays the same, and the file goes when nothing is left in it.
+pub(crate) fn change_hooks(path: &Path, app: &str, change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
+    let (text, before) = read_hooks(path, app)?;
+    let mut v = before.clone();
+    let hooks = v.as_object_mut().ok_or("not an object")?;
+    change(hooks);
+    let empty = hooks.is_empty();
+    if v == before {
+        return Ok(());
+    }
+    if empty && !path.is_symlink() {
+        return fs::remove_file(path).map_err(|e| e.to_string());
+    }
+    match text {
+        Some(text) => backup_settings(path, &text).map_err(|e| format!("could not back up {app}'s hooks: {e}"))?,
+        None => path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?,
+    }
     save_settings(path, &v)
 }
 

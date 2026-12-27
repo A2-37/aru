@@ -82,6 +82,7 @@ export function SettingsView() {
   const approve = useAgentApprove();
   const codex = useCodexApprove();
   const copilot = useLinkApprove("copilot");
+  const antigravity = useLinkApprove("antigravity");
   const opencode = useLinkApprove("opencode");
   const kilo = useLinkApprove("kilo");
   const [city, setCity] = useState(false);
@@ -237,9 +238,12 @@ export function SettingsView() {
           </Row>
         </Group>
 
-        <Group title="Other agents" note={`Sessions show up by themselves, read from each app's own files. Approving from the notch adds one small file to that app's folder, which talks only to Aru on ${THIS_COMPUTER}. Switching it off removes the file.`}>
+        <Group title="Other agents" note={`Sessions show up by themselves, read from each app's own files. Approving from the notch adds one small file or hook to that app's folder, which talks only to Aru on ${THIS_COMPUTER}. Switching it off removes it.`}>
           <Row label="Approve Copilot from the notch" hint={copilot.err ?? (copilot.on ? `${linkNote("copilot")} Copilot asks in its own window if you don't answer in time.` : "Allow or Deny Copilot CLI's permission requests on the notch.")}>
             <Switch on={copilot.on} onChange={copilot.set} label="Approve Copilot from the notch" />
+          </Row>
+          <Row label="Approve Antigravity from the notch" hint={antigravity.err ?? (antigravity.on ? `${linkNote("antigravity")} Antigravity asks in its own window if you don't answer in time.` : "Allow or Deny the commands, tools and file changes Antigravity asks about on the notch.")}>
+            <Switch on={antigravity.on} onChange={antigravity.set} label="Approve Antigravity from the notch" />
           </Row>
           <Row label="Approve OpenCode from the notch" hint={opencode.err ?? (opencode.on ? `${linkNote("opencode")} You can still answer in OpenCode instead.` : "Allow or Deny OpenCode's permission requests on the notch, and see when it has a question.")}>
             <Switch on={opencode.on} onChange={opencode.set} label="Approve OpenCode from the notch" />

@@ -27,6 +27,11 @@ fn main() {
         aru_lib::agents::run_copilot_hook();
         return;
     }
+    // `aru.exe --aru-antigravity-hook`: the same for Antigravity (antigravity_ask.rs).
+    if args.get(1).map(String::as_str) == Some(aru_lib::antigravity_ask::HOOK_FLAG) {
+        aru_lib::agents::run_antigravity_hook();
+        return;
+    }
     // `aru.exe --aru-console <pid> [title]`: which window a console is in (terminal.rs).
     #[cfg(windows)]
     if args.get(1).map(String::as_str) == Some("--aru-console") {

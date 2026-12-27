@@ -8,6 +8,7 @@ mod always;
 pub mod judge;
 mod bg;
 pub mod antigravity;
+pub mod antigravity_ask;
 mod claude_stats;
 mod commands;
 pub mod copilot;

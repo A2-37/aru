@@ -24,8 +24,10 @@
 //! - Copilot CLI (`copilot`), OpenCode and Kilo (`opencode`) are read from their
 //!   own files. With "Approve from the notch" on for them, a hook of Copilot's and
 //!   a small plugin in the other two bring their permission requests here too.
-//! - Antigravity, T3 Code and ZCode are read from their own databases
-//!   (`agent_apps`). The notch shows them but can't answer their requests.
+//! - Antigravity is read from its own databases (`agent_apps`), and answered
+//!   through a hook that runs before each tool it uses (`antigravity_ask`).
+//! - T3 Code and ZCode are read from their own databases (`agent_apps`). The
+//!   notch shows them but can't answer their requests.
 //!
 //! Everything stays in memory on this PC. Requests need a random token that
 //! only Claude Code's settings file and Aru's data folder know.
@@ -270,8 +272,10 @@ struct Hub {
     /// Codex sessions as its hooks report them; `codex` is what its logs say.
     codex_hooked: Mutex<HashMap<String, Agent>>,
     codex: Mutex<Vec<Agent>>,
-    /// The same for Copilot, OpenCode and Kilo; `apps` is what their files say.
+    /// The same for Copilot, Antigravity, OpenCode and Kilo; `apps` is what
+    /// their files say.
     copilot_hooked: Mutex<HashMap<String, Agent>>,
+    antigravity_hooked: Mutex<HashMap<String, Agent>>,
     opencode_hooked: Mutex<HashMap<String, Agent>>,
     kilo_hooked: Mutex<HashMap<String, Agent>>,
     /// Copilot, OpenCode, Kilo, Antigravity, T3 Code and ZCode.
@@ -720,7 +724,7 @@ pub fn list() -> Vec<Agent> {
     };
     out.extend(merge_hooked(logs, hooked(Who::Codex), at));
     let mut apps = lock(&h.apps).clone();
-    for who in [Who::Copilot, Who::OpenCode, Who::Kilo] {
+    for who in [Who::Copilot, Who::Antigravity, Who::OpenCode, Who::Kilo] {
         let (own, rest) = apps.into_iter().partition(|a| a.tool == who.id());
         apps = rest;
         out.extend(merge_hooked(own, hooked(who), at));
@@ -770,8 +774,8 @@ fn without_hooked(apps: Vec<Agent>, have: &[Agent]) -> Vec<Agent> {
 
 /// Alerts for the agents read from their own files: what each one that just
 /// finished, stopped or started waiting has to say, as (kind, title, body).
-/// `hooked` holds Copilot's requests: one that was on the notch until a
-/// moment ago isn't news when Copilot goes on to ask in its own window.
+/// `hooked` holds Copilot's and Antigravity's requests: one that was on the
+/// notch until a moment ago isn't news when they go on to ask themselves.
 fn news(before: &[Agent], after: &[Agent], hooked: &HashMap<String, Agent>, at: i64) -> Vec<(&'static str, String, String)> {
     after
         .iter()
@@ -839,12 +843,13 @@ enum Who {
     Claude,
     Codex,
     Copilot,
+    Antigravity,
     OpenCode,
     Kilo,
 }
 
 impl Who {
-    const ALL: [Who; 5] = [Who::Claude, Who::Codex, Who::Copilot, Who::OpenCode, Who::Kilo];
+    const ALL: [Who; 6] = [Who::Claude, Who::Codex, Who::Copilot, Who::Antigravity, Who::OpenCode, Who::Kilo];
 
     /// `Agent::tool`, and the path its hook posts to.
     fn id(self) -> &'static str {
@@ -852,6 +857,7 @@ impl Who {
             Who::Claude => "claude",
             Who::Codex => "codex",
             Who::Copilot => crate::copilot::ID,
+            Who::Antigravity => crate::agent_apps::ANTIGRAVITY,
             Who::OpenCode => crate::opencode::ID,
             Who::Kilo => crate::opencode::KILO,
         }
@@ -874,6 +880,7 @@ impl Who {
         match self {
             Who::Claude | Who::Codex => decision_json(allow),
             Who::Copilot => crate::copilot::answer(allow),
+            Who::Antigravity => crate::antigravity_ask::answer(allow),
             Who::OpenCode | Who::Kilo => crate::opencode::answer(allow),
         }
     }
@@ -882,6 +889,7 @@ impl Who {
             Who::Claude => &hub().claude,
             Who::Codex => &hub().codex_hooked,
             Who::Copilot => &hub().copilot_hooked,
+            Who::Antigravity => &hub().antigravity_hooked,
             Who::OpenCode => &hub().opencode_hooked,
             Who::Kilo => &hub().kilo_hooked,
         }
@@ -1022,7 +1030,8 @@ pub fn approve_key(tool: &str) -> String {
     format!("agents.{tool}")
 }
 
-/// Whether that one is on: "codex", "copilot", "opencode" or "kilo".
+/// Whether that one is on: "codex", "copilot", "antigravity", "opencode" or
+/// "kilo".
 pub fn approve_on_for(app: &AppHandle, tool: &str) -> bool {
     setting(app, &approve_key(tool)).as_deref() == Some("1")
 }
@@ -1337,8 +1346,8 @@ fn permission(app: &AppHandle, who: Who, ev: &Value, entry: &str, from: Option<H
                     a.set(if delivered || kind == Kind::Tool { "working" } else { "ready" }, None, at);
                     a.since = at;
                 }
-            } else if who == Who::Copilot {
-                // It asks in its own window now, and its log says so.
+            } else if matches!(who, Who::Copilot | Who::Antigravity) {
+                // It asks in its own window now, and its files say so.
                 a.drop_asks(|k| k.id == id, at);
                 a.set("working", None, at);
                 a.updated = at;
@@ -1547,14 +1556,19 @@ fn handle(app: &AppHandle, mut stream: TcpStream, token: &str, unproved: Unprove
     if who == Who::Codex {
         heard_codex(app);
     }
-    // A plugin stays loaded in the sessions that were open when it was
-    // switched off.
-    if who.plugged() && !approve_on_for(app, who.id()) {
+    // A plugin or hook stays loaded in the sessions that were open when it
+    // was switched off.
+    if (who.plugged() || who == Who::Antigravity) && !approve_on_for(app, who.id()) {
         respond(&mut stream, "200 OK", "");
         return;
     }
     let ev = match who {
         Who::Copilot => crate::copilot::request(&ev),
+        // Its hook runs before every tool, asked about or not.
+        Who::Antigravity => match crate::antigravity_ask::request(&ev) {
+            Some(ev) => ev,
+            None => return respond(&mut stream, "200 OK", ""),
+        },
         _ if who.plugged() && ev["hook_event_name"] == "PermissionRequest" => crate::opencode::request(&ev),
         _ => ev,
     };
@@ -1700,7 +1714,9 @@ pub fn start(app: &AppHandle) {
                     if differs && end_auto(|s| !live(&s.session)) {
                         judge_changed(&app);
                     }
-                    let mut told = news(&before, &without_hooked(apps, &[claude.as_slice(), &files].concat()), &lock(&hub().copilot_hooked).clone(), now());
+                    let mut asked = lock(&hub().copilot_hooked).clone();
+                    asked.extend(lock(&hub().antigravity_hooked).clone());
+                    let mut told = news(&before, &without_hooked(apps, &[claude.as_slice(), &files].concat()), &asked, now());
                     // The hooks tell it first where they're connected.
                     if !crate::usage::claude_connected(&app.state::<AppState>().data_dir) {
                         let unheard: Vec<Agent> = files.into_iter().filter(|f| !claude.iter().any(|a| a.id == f.id)).collect();
@@ -1771,6 +1787,11 @@ pub fn run_codex_hook() {
 /// `aru --aru-copilot-hook`: the same for Copilot CLI.
 pub fn run_copilot_hook() {
     forward_hook("/copilot");
+}
+
+/// `aru --aru-antigravity-hook`: the same for Antigravity.
+pub fn run_antigravity_hook() {
+    forward_hook("/antigravity");
 }
 
 fn forward_hook(path: &str) {

@@ -26,7 +26,7 @@ export function byUrgency(agents: Agent[]): Agent[] {
 }
 
 /** Live sessions of every coding agent Aru knows, styled as a departure
- *  board. Permission requests from Claude Code, Codex, Copilot, OpenCode and Kilo,
+ *  board. Permission requests from Claude Code, Codex, Copilot, Antigravity, OpenCode and Kilo,
  *  and Claude's questions and plans, can be answered right here. */
 export function AgentsPanel() {
   const { agents, usage, refreshUsage } = useNotch();
@@ -98,6 +98,7 @@ export function AgentsPanel() {
       <ClaudeHint agents={agents} />
       <CodexHint agents={agents} />
       <LinkHint tool="copilot" agents={agents} />
+      <LinkHint tool="antigravity" agents={agents} />
       <LinkHint tool="opencode" agents={agents} />
       <LinkHint tool="kilo" agents={agents} />
       {judge}
@@ -438,11 +439,11 @@ export function useCodexApprove() {
   return { on: s["agents.codex"] === "1", heard: s["agents.codex_heard"] === "1", err, busy, set };
 }
 
-/** Agents whose requests come here once Aru has put one file of its own into
+/** Agents whose requests come here once Aru has put a small hook or plugin into
  *  their folder. */
-export type LinkedTool = "copilot" | "opencode" | "kilo";
+export type LinkedTool = "copilot" | "antigravity" | "opencode" | "kilo";
 
-/** Copilot, OpenCode and Kilo load that file when a session starts. */
+/** They load it when a session starts. */
 export const linkNote = (tool: LinkedTool) => `Works in ${AGENT_APP[tool]} sessions you start from now on.`;
 
 /** Claude Code's sessions show by themselves; answering them needs its hooks. */
@@ -457,7 +458,7 @@ function ClaudeHint({ agents }: { agents: Agent[] }) {
   );
 }
 
-/** The same offer for Copilot, OpenCode and Kilo, until it's taken. */
+/** The same offer for the others, until it's taken. */
 function LinkHint({ tool, agents }: { tool: LinkedTool; agents: Agent[] }) {
   const link = useLinkApprove(tool);
   // Say once that open sessions need a restart, then leave the board alone.
@@ -484,8 +485,7 @@ function LinkHint({ tool, agents }: { tool: LinkedTool; agents: Agent[] }) {
   );
 }
 
-/** "Approve ... from the notch" for Copilot, OpenCode or Kilo, for Settings and
- *  the board. */
+/** "Approve ... from the notch" for one of those, for Settings and the board. */
 export function useLinkApprove(tool: LinkedTool) {
   const { s } = useSettings();
   const [err, setErr] = useState<string | null>(null);

@@ -1,6 +1,6 @@
 name: Agents smoke
 
-# Real Codex, Copilot CLI and Kilo calling Aru's hook or plugin, and "Show terminal" with real
+# Real Codex, Copilot CLI, Antigravity and Kilo calling Aru's hook or plugin, and "Show terminal" with real
 # terminals. Run it by hand after changing agents.rs or terminal.rs, and when
 # Codex, Copilot or Windows Terminal change how they start things.
 on:
@@ -11,6 +11,7 @@ on:
       - scripts/agents-smoke/**
       - src-tauri/src/terminal.rs
       - src-tauri/src/copilot.rs
+      - src-tauri/src/antigravity_ask.rs
       - src-tauri/src/opencode_plugin.js
 
 permissions:
@@ -59,6 +60,27 @@ jobs:
                 node "scripts/agents-smoke/$tool.mjs" "C:\lab\$tool.json" "C:\lab\$tool" $answer
                 if ($LASTEXITCODE) { $fail = 1 }
               }
+            }
+          }
+          exit $fail
+      - name: Antigravity asks, Aru answers
+        if: always()
+        shell: pwsh
+        run: |
+          Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression
+          $env:AGY = "$env:LOCALAPPDATA\agy\bin\agy.exe"
+          & $env:AGY --version
+          $env:ARU_SMOKE_TEST = (cargo test --locked --lib --no-run --message-format=json --manifest-path src-tauri/Cargo.toml | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object executable | Select-Object -Last 1).executable
+          $env:ARU_SMOKE_OUT = "C:\lab\antigravity.json"
+          $fail = 0
+          foreach ($dir in "C:\lab\plain", "C:\lab\Jo O'Neil") {
+            $env:ARU_SMOKE_EXE = "$dir\aru.exe"
+            & $env:ARU_SMOKE_TEST prints_antigravity_hook --ignored | Out-Null
+            Get-Content $env:ARU_SMOKE_OUT
+            foreach ($answer in "allow", "deny", "rule") {
+              "== $answer, $dir"
+              node scripts/agents-smoke/antigravity.mjs $env:ARU_SMOKE_OUT C:\lab\antigravity $answer
+              if ($LASTEXITCODE) { $fail = 1 }
             }
           }
           exit $fail
@@ -135,6 +157,18 @@ jobs:
           export ARU_SMOKE_EXE="$PWD/src-tauri/target/debug/aru"
           ARU_SMOKE_OUT=/tmp/codex.json cargo test --locked --lib --manifest-path src-tauri/Cargo.toml prints_codex_hook -- --ignored
           for a in allow deny; do node scripts/agents-smoke/codex.mjs /tmp/codex.json /tmp/codex-lab $a; done
+      - name: Antigravity asks, Aru answers
+        if: always()
+        run: |
+          curl -fsSL https://antigravity.google/cli/install.sh | bash
+          export AGY="$HOME/.local/bin/agy" ARU_SMOKE_EXE="$PWD/src-tauri/target/debug/aru" ARU_SMOKE_OUT=/tmp/antigravity.json
+          "$AGY" --version
+          export ARU_SMOKE_TEST=$(cargo test --locked --lib --no-run --message-format=json --manifest-path src-tauri/Cargo.toml | jq -r 'select(.executable?) | .executable' | tail -1)
+          "$ARU_SMOKE_TEST" prints_antigravity_hook --ignored
+          # Not in /tmp: Antigravity doesn't ask about files there.
+          fail=0
+          for a in allow deny rule; do node scripts/agents-smoke/antigravity.mjs "$ARU_SMOKE_OUT" "$HOME/agy-lab" $a || fail=1; done
+          exit $fail
       - name: Show the right Terminal window
         if: always()
         run: |

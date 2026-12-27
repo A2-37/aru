@@ -1,5 +1,6 @@
 // A stand-in for the running Aru: takes what Aru's hook posts and answers
-// permission requests with `decision`. Returns the list it notes them in,
+// permission requests with `decision`, or anything with what `decision` makes
+// of it when that's a function. Returns the list it notes them in,
 // with where the token is.
 import fs from "node:fs";
 import http from "node:http";
@@ -23,6 +24,7 @@ export function standInAru(decision) {
         const ev = JSON.parse(b);
         const event = ev.hook_event_name ?? ev.hookName;
         seen.push({ path: q.url, event, token: q.headers["x-aru-token"] === TOKEN, pid: Number(q.headers["x-aru-pid"]), command: (ev.tool_input ?? ev.toolInput ?? ev.input)?.command });
+        if (typeof decision === "function") return s.end(decision(ev, q.url));
         s.end(/^permissionRequest$/i.test(event) ? JSON.stringify(decision) : "");
       });
     })
