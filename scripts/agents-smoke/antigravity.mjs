@@ -23,9 +23,11 @@ fs.rmSync(lab, { recursive: true, force: true });
 for (const d of [path.join(cli, "cache"), path.join(home, ".gemini", "config"), proj]) fs.mkdirSync(d, { recursive: true });
 fs.copyFileSync(hooksFile, path.join(home, ".gemini", "config", "hooks.json"));
 fs.writeFileSync(path.join(cli, "cache", "onboarding.json"), JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true }));
-// The same in every shell. A rule for a PowerShell command such as New-Item
-// doesn't stop Antigravity 1.6.4 asking on Windows; one for a program does.
+// The same in every shell.
 const command = "git init -q made";
+// On Windows, Antigravity 1.6.4 still asks with this rule, and -p refuses what
+// it can't ask about. Aru stays quiet there too, so that's all "rule" checks.
+const ends = answer === "rule" && process.platform === "win32";
 const allow = answer === "rule" ? ["command(git init)"] : [];
 fs.writeFileSync(path.join(cli, "settings.json"), JSON.stringify({ modelProvider: "gemini", trustedWorkspaces: [proj], permissions: { allow } }));
 
@@ -78,12 +80,12 @@ function finish(problem) {
     problem ||
     (!run && "the hook never reached Aru") ||
     (!seen.every((e) => e.path === "/antigravity" && e.token && e.pid > 0) && "the event arrived incomplete") ||
-    (!write && "nothing about the file reached Aru") ||
+    (!ends && !write && "nothing about the file reached Aru") ||
     (answer === "rule" && run.card && "Aru would ask about a command that's allowed") ||
     (answer !== "rule" && run.card?.tool_input?.command !== command && "Aru wouldn't show the command") ||
-    (fs.existsSync(made) !== (answer !== "deny") && `Antigravity didn't obey "${answer}" for the command`) ||
-    (write.card && fs.existsSync(written) !== (answer !== "deny") && `Antigravity didn't obey "${answer}" for the file`) ||
-    (!write.card && "Aru wouldn't show the file");
+    (!ends && fs.existsSync(made) !== (answer !== "deny") && `Antigravity didn't obey "${answer}" for the command`) ||
+    (!ends && !write.card && "Aru wouldn't show the file") ||
+    (!ends && fs.existsSync(written) !== (answer !== "deny") && `Antigravity didn't obey "${answer}" for the file`);
   console.log(wrong ? `FAIL ${answer}: ${wrong}` : `PASS ${answer}`);
   process.exit(wrong ? 1 : 0);
 }
