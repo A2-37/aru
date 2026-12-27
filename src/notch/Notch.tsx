@@ -39,6 +39,8 @@ import { fontCss, fontDetail, fontStyle } from "../lib/font";
 import { AppFace } from "../ui/AppIcon";
 import { Meter } from "../ui/controls";
 import { Led, type LedEffect } from "../ui/Led";
+import { Spread } from "../ui/Spread";
+import { STAR_DONE } from "../lib/star";
 import { BackToSearch, CommandBar, prettyHotkey } from "./command";
 import { NotchDataProvider, useNotch } from "./data";
 import { useHang } from "./hang";
@@ -831,6 +833,8 @@ function Board(props: {
           </span>
         )}
         <Version />
+        {/* Clicking Star also ends the main window's one-time ask. */}
+        <Spread onStar={() => void setSetting(STAR_DONE, "1")} />
         <button className="icon-btn" onClick={() => void api.commandOpen()} aria-label="Search apps and commands" data-tip={searchTitle}>
           <Search />
         </button>

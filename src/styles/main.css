@@ -22,6 +22,11 @@
 .titlebar.mac {
   padding-left: 84px;
 }
+.tb-spread {
+  display: flex;
+  gap: 2px;
+  margin-right: 8px;
+}
 .wordmark {
   width: 34px;
 }

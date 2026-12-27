@@ -1586,6 +1586,44 @@ await scenario("S03-look", "w=notch", async (page) => {
   return back.icon === own.icon && back.font === own.font ? "" : "an unknown look doesn't fall back to Aru's own";
 });
 
+// S04: Star and Share, on the board and in the main window. They open the right
+// pages with the words filled in, and Escape closes only the little list.
+for (const [name, query] of [["S04-share-notch", "w=notch"], ["S04-share-window", ""]]) {
+  await scenario(name, query, async (page) => {
+    await page.evaluate(() => {
+      window.__opened = [];
+      const t = window.__TAURI_INTERNALS__, was = t.invoke;
+      t.invoke = (cmd, args, o) => {
+        if (cmd === "plugin:opener|open_url") window.__opened.push(String(args.url));
+        if (cmd === "clip_copy") return (window.__copied = args.text), Promise.resolve();
+        return was(cmd, args, o);
+      };
+      window.__aruEmit("notch:hover", true);
+    });
+    const share = page.getByRole("button", { name: "Share Aru", exact: true });
+    const list = page.getByRole("group", { name: "Share Aru on" });
+    await page.getByRole("button", { name: "Star Aru on GitHub" }).click();
+    await share.click();
+    await list.waitFor();
+    await page.screenshot({ path: `${OUT}/${name}-open.png` });
+    await page.keyboard.press("Escape");
+    if (await list.count()) return "Escape left the list open";
+    if (!(await share.isVisible())) return "Escape closed more than the list";
+    for (const to of ["X (Twitter)", "LinkedIn"]) {
+      await share.click();
+      await list.getByRole("button", { name: to }).click();
+    }
+    await page.getByText("Copied too").waitFor();
+    await page.screenshot({ path: `${OUT}/${name}-note.png` });
+    const [star, x, linkedin] = await page.evaluate(() => window.__opened);
+    const copied = await page.evaluate(() => window.__copied);
+    if (star !== "https://github.com/aryamthecodebreaker/aru") return `Star opened ${star}`;
+    if (!x?.startsWith("https://x.com/intent/post?") || !linkedin?.startsWith("https://www.linkedin.com/feed/?")) return `Share opened ${x} and ${linkedin}`;
+    if (!copied?.startsWith("Hi! Aru is") || new URL(x).searchParams.get("text") !== copied) return `the words differ: ${copied}`;
+    return "";
+  });
+}
+
 // S02: Resize, at the top of Settings, changes the notch's size and puts it back.
 await scenario("S02-resize", "", async (page) => {
   const saved = () => page.evaluate(() => window.__TAURI_INTERNALS__.invoke("settings_all").then((s) => s["notch.scale"]));
