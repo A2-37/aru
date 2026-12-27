@@ -16,7 +16,7 @@
 //!
 //! Checked against OpenCode 1.2.0, 1.19.6 and 2.6.7, and Kilo 7.11.3.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -151,9 +151,9 @@ static SEEN: Cache = Mutex::new(None);
 /// When the oldest `app` still running started. Looked up at most twice a
 /// minute, or as soon as one has written something (at `wrote`) since.
 fn running(app: &'static str, wrote: i64, at: i64) -> Option<i64> {
-    static LAST: Mutex<Option<HashMap<&str, (i64, Option<i64>)>>> = Mutex::new(None);
+    static LAST: Mutex<BTreeMap<&str, (i64, Option<i64>)>> = Mutex::new(BTreeMap::new());
     let mut all = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let last = all.get_or_insert_with(HashMap::new).entry(app).or_default();
+    let last = all.entry(app).or_default();
     if at - last.0 >= 30 || wrote >= last.0 {
         *last = (at, crate::terminal::running_since(app));
     }
