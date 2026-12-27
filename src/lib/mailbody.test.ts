@@ -52,3 +52,17 @@ describe("mail body", () => {
     expect(mailCsp(true)).toContain("default-src 'none'");
   });
 });
+
+describe("what only looks remote", () => {
+  it("is not counted", () => {
+    expect(hasRemoteContent("<img data-src='https://example.org/placeholder'>")).toBe(false);
+    expect(hasRemoteContent("<p>Example: src=https://example.org/image and url(https://example.org/a)</p>")).toBe(false);
+    expect(hasRemoteContent('<img alt="src=https://example.org/a.png" src="cid:1">')).toBe(false);
+  });
+  it("still finds the real ones", () => {
+    expect(hasRemoteContent("<div style='background-image:image-set(url(local.png) 1x, \"https://example.org/image\" 2x)'></div>")).toBe(true);
+    expect(hasRemoteContent("<p title=don't>hi<img/src=https://example.org/a.png>")).toBe(true);
+    expect(hasRemoteContent('<IMG alt="a > b" SRC = "https://example.org/a.png">')).toBe(true);
+    expect(hasRemoteContent('<svg><rect fill="url(https://example.org/a.svg)"/></svg>')).toBe(true);
+  });
+});

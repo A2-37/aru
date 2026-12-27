@@ -207,7 +207,9 @@ export function initials(name: string): string {
     const first = name.trim().match(/[\p{L}\p{N}]/u);
     return first ? first[0].toUpperCase() : "?";
   }
-  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+  // By code point: some letters take two units, and half of one is no letter.
+  const first = (part: string) => [...part][0];
+  return (first(parts[0]) + (parts.length > 1 ? first(parts[parts.length - 1]) : "")).toUpperCase();
 }
 
 /** Hour of a place's local wall-clock time with no zone ("2026-12-03T14:00"),

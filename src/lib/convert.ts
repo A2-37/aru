@@ -14,6 +14,10 @@ export type Converted = {
   copy: string;
 };
 
+/** A list to look typed words up in. A plain object also answers to
+ *  "constructor", which someone can type. */
+const words = <T>(o: Record<string, T>): Record<string, T> => Object.assign(Object.create(null) as Record<string, T>, o);
+
 // ------------------------------------------------------------------ numbers
 
 /** Sensible digits: 3.10686 -> "3.11", 0.000123 -> "0.000123", 12500 -> "12,500". */
@@ -21,7 +25,9 @@ export function nice(v: number): string {
   if (!Number.isFinite(v)) return "";
   const a = Math.abs(v);
   // Two decimals from 1 up; below 1, three significant digits.
-  const digits = a === 0 || a >= 1 ? 2 : Math.min(8, 2 - Math.floor(Math.log10(a)));
+  const digits = a === 0 || a >= 1 ? 2 : 2 - Math.floor(Math.log10(a));
+  // Too small to write out: 1.25e-13, not 0.
+  if (digits > 8) return Number(v.toPrecision(3)).toExponential();
   const r = Number(v.toFixed(digits));
   return numberText(r, "en-US", { maximumFractionDigits: 8 });
 }
@@ -44,7 +50,7 @@ function amountOf(num: string, mult?: string): number | null {
   else if (m === "lakh" || m === "lakhs" || m === "lac") n *= 1e5;
   else if (m === "crore" || m === "crores" || m === "cr") n *= 1e7;
   else if (m) return null;
-  return n;
+  return Number.isFinite(n) ? n : null;
 }
 
 // -------------------------------------------------------------------- units
@@ -112,17 +118,19 @@ const UNITS: Unit[] = [
   U("time", 604800, "week", "weeks", "wk"),
   U("time", 31557600, "year", "years", "yr", "yrs"),
   // energy, joules
-  U("energy", 4184, "kcal", "calorie", "calories", "cal"),
+  // "Calories" on food are kilocalories; the symbol "cal" is the small one.
+  U("energy", 4184, "kcal", "calorie", "calories", "kilocalorie", "kilocalories"),
+  U("energy", 4.184, "cal"),
   U("energy", 1000, "kJ", "kilojoule", "kilojoules"),
   U("energy", 3.6e6, "kWh", "kilowatt hour", "kilowatt hours"),
 ];
 
 /** Temperatures don't scale from zero, so they're handled apart. */
-const TEMPS: Record<string, "C" | "F" | "K"> = {
+const TEMPS = words<"C" | "F" | "K">({
   c: "C", "°c": "C", celsius: "C", centigrade: "C", degc: "C",
   f: "F", "°f": "F", fahrenheit: "F", degf: "F",
   k: "K", kelvin: "K",
-};
+});
 const toC = (v: number, u: "C" | "F" | "K") => (u === "C" ? v : u === "F" ? ((v - 32) * 5) / 9 : v - 273.15);
 const fromC = (c: number, u: "C" | "F" | "K") => (u === "C" ? c : u === "F" ? (c * 9) / 5 + 32 : c + 273.15);
 const TEMP_LABEL = { C: "°C", F: "°F", K: "K" } as const;
@@ -133,8 +141,9 @@ for (const u of UNITS) for (const n of u.names) BY_NAME.set(n.toLowerCase(), u);
 // Only "b" stays ambiguous (bit or byte), so a bare lowercase "b" is bytes.
 
 function unitOf(s: string): Unit | null {
-  const k = s.trim().toLowerCase().replace(/\.$/, "");
-  return BY_NAME.get(k) ?? null;
+  const typed = s.trim().replace(/\.$/, "");
+  // A big C, "Cal", is how food packets write the kilocalorie.
+  return BY_NAME.get(typed === "Cal" ? "kcal" : typed.toLowerCase()) ?? null;
 }
 
 /** When nothing follows "to": metric <-> imperial. */
@@ -145,7 +154,7 @@ const PAIR: Record<string, string> = {
   "m²": "ft²", "ft²": "m²", "km²": "acre", acre: "ha", ha: "acre",
   "km/h": "mph", mph: "km/h", "m/s": "km/h", kn: "km/h",
   KB: "KiB", MB: "MiB", GB: "GiB", TB: "TiB", KiB: "KB", MiB: "MB", GiB: "GB", TiB: "TB", bit: "B", B: "bit",
-  kcal: "kJ", kJ: "kcal", kWh: "kJ",
+  kcal: "kJ", cal: "kJ", kJ: "kcal", kWh: "kJ",
 };
 
 function convertUnits(amount: number, fromS: string, toS: string | null, said?: string): Converted | null {
@@ -168,6 +177,7 @@ function convertUnits(amount: number, fromS: string, toS: string | null, said?: 
   }
   if (!to || to.dim !== from.dim || to === from) return null;
   const v = (amount * from.f) / to.f;
+  if (!Number.isFinite(v)) return null;
   // Nobody is "5.91 feet" tall.
   const inches = Math.round(v * 12);
   const tall = to.label === "ft" && from.dim === "len" && v >= 1 && v < 10 && inches % 12 ? ` (${Math.floor(inches / 12)} ft ${inches % 12} in)` : "";
@@ -178,7 +188,7 @@ function convertUnits(amount: number, fromS: string, toS: string | null, said?: 
 
 export type Rates = { base: string; date: string; rates: Record<string, number>; fetched_at: number };
 
-const CUR_WORDS: Record<string, string> = {
+const CUR_WORDS = words<string>({
   $: "USD", us$: "USD", dollar: "USD", dollars: "USD", usd: "USD", bucks: "USD",
   "₹": "INR", rs: "INR", "rs.": "INR", rupee: "INR", rupees: "INR", inr: "INR",
   "€": "EUR", euro: "EUR", euros: "EUR",
@@ -189,7 +199,7 @@ const CUR_WORDS: Record<string, string> = {
   franc: "CHF", francs: "CHF",
   won: "KRW", "₩": "KRW",
   dirham: "AED", dirhams: "AED",
-};
+});
 
 /** Codes the ECB publishes plus a few people ask for; anything else must be in the rates. */
 function currencyOf(s: string, rates: Rates | null): string | null {
@@ -205,7 +215,7 @@ function currencyOf(s: string, rates: Rates | null): string | null {
 /** The currency people here think in, from the system's region. */
 export function homeCurrency(locale = typeof navigator !== "undefined" ? navigator.language : "en-US"): string {
   const region = (/[-_]([A-Z]{2})\b/i.exec(locale)?.[1] ?? "").toUpperCase();
-  const EURO = "AT BE CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK".split(" ");
+  const EURO = "AT BE BG CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK".split(" ");
   if (EURO.includes(region)) return "EUR";
   const MAP: Record<string, string> = {
     IN: "INR", US: "USD", GB: "GBP", JP: "JPY", CN: "CNY", AU: "AUD", CA: "CAD", SG: "SGD", HK: "HKD", NZ: "NZD",
@@ -215,9 +225,16 @@ export function homeCurrency(locale = typeof navigator !== "undefined" ? navigat
   return MAP[region] ?? "USD";
 }
 
+/** Decimals for an amount: cents, four places below 1, and more for a tiny
+ *  one, so it never reads as nothing. */
+const moneyDigits = (v: number): number => {
+  const a = Math.abs(v);
+  return a === 0 || a >= 1 ? 2 : a >= 0.001 ? 4 : Math.min(20, 2 - Math.floor(Math.log10(a)));
+};
+
 export function money(v: number, code: string): string {
   try {
-    return numberText(v, "en-US", { style: "currency", currency: code, maximumFractionDigits: Math.abs(v) < 1 ? 4 : 2 });
+    return numberText(v, "en-US", { style: "currency", currency: code, maximumFractionDigits: moneyDigits(v) });
   } catch {
     return `${nice(v)} ${code}`;
   }
@@ -228,7 +245,11 @@ function convertMoney(amount: number, from: string, to: string, rates: Rates): C
   const b = rates.rates[to];
   if (!a || !b || from === to) return null;
   const v = (amount / a) * b;
-  return { title: money(v, to), sub: `${money(amount, from)} =`, copy: v.toFixed(Math.abs(v) < 1 ? 4 : 2) };
+  if (!Number.isFinite(v)) return null;
+  // Rounded the same way as the title, so what's copied is what's shown.
+  const digits = moneyDigits(v);
+  const copy = numberText(v, "en-US", { useGrouping: false, minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return { title: money(v, to), sub: `${money(amount, from)} =`, copy };
 }
 
 // ------------------------------------------------------------------- parser
@@ -352,7 +373,7 @@ export function convert(src: string, rates: Rates | null, home = homeCurrency())
 
 // --------------------------------------------------------------- time zones
 
-const ZONES: Record<string, string> = {
+const ZONES = words<string>({
   // abbreviations
   ist: "Asia/Kolkata", india: "Asia/Kolkata",
   pst: "America/Los_Angeles", pdt: "America/Los_Angeles", pt: "America/Los_Angeles", pacific: "America/Los_Angeles",
@@ -383,7 +404,7 @@ const ZONES: Record<string, string> = {
   "mexico city": "America/Mexico_City", "buenos aires": "America/Argentina/Buenos_Aires", "cape town": "Africa/Johannesburg",
   "kuala lumpur": "Asia/Kuala_Lumpur", "ho chi minh": "Asia/Ho_Chi_Minh", saigon: "Asia/Ho_Chi_Minh", melbourne: "Australia/Melbourne",
   "local": "local", here: "local", me: "local",
-};
+});
 
 let IANA: Map<string, string> | null = null;
 function ianaCities(): Map<string, string> {
@@ -541,11 +562,16 @@ export function zoneAnswer(src: string, now = Date.now()): Converted | null {
   }
   if (!from || !to || from === to) return null;
   const at = wallTime(from, hm[0], hm[1], now);
+  // When the clocks go forward an hour is skipped: 2:30 AM never comes that day.
+  const wall = new Date(at + offsetMin(from, at) * 60_000);
+  const skipped = wall.getUTCHours() !== hm[0] || wall.getUTCMinutes() !== hm[1];
   const fromName = inOnly ? "here" : placeName(from, fromTyped);
   const toName = placeName(to, inOnly ? fromTyped : toTyped);
   return {
     title: `${clock(at, to)}${to === "local" ? "" : ` ${toName}`}${dayNote(at, from, to)}`,
-    sub: `${clock(at, from)} ${fromName} =`,
+    sub: skipped
+      ? `The clocks skip ${dateText(new Date(Date.UTC(2000, 0, 1, hm[0], hm[1])), undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" })} ${fromName} that day. ${clock(at, from)} =`
+      : `${clock(at, from)} ${fromName} =`,
     copy: clock(at, to),
   };
 }

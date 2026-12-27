@@ -82,3 +82,15 @@ describe("command bar times between countries", () => {
     expect(zoneAnswer("km to mi", T)).toBeNull();
   });
 });
+
+describe("the far sides of the date line", () => {
+  const at = Date.UTC(2024, 0, 1, 10, 30);
+  it("can be two days apart", () => {
+    expect(dayWord(at, "Pacific/Pago_Pago", "Pacific/Kiritimati")).toBe("In 2 days");
+    expect(dayWord(at, "Pacific/Kiritimati", "Pacific/Pago_Pago")).toBe("2 days ago");
+  });
+  it("names the city the time was given in", () => {
+    const us = (zone: string, city: string) => ({ zone, name: "United States", city });
+    expect(shareText(us("America/Los_Angeles", "Los Angeles"), [us("America/New_York", "New York")], at).split("\n")[0]).toContain("United States · Los Angeles");
+  });
+});

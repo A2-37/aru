@@ -289,10 +289,17 @@ export function wallClock(zone: string, ms: number): { h: number; m: number } {
   return { h: local.getUTCHours(), m: local.getUTCMinutes() };
 }
 
-/** "Today", "Tomorrow", "Yesterday" there, compared with the day in `from`. */
-export function dayWord(ms: number, from: string, to: string): "Today" | "Tomorrow" | "Yesterday" {
+/** How many days the calendar in `to` is ahead of the one in `from`. The far
+ *  sides of the date line can be two apart. */
+export function daysApart(ms: number, from: string, to: string): number {
   const day = (z: string) => Math.floor((ms + offsetAt(z, ms) * 60_000) / 86_400_000);
-  const d = day(to) - day(from);
+  return day(to) - day(from);
+}
+
+/** "Today", "Tomorrow", "In 2 days" there, compared with the day in `from`. */
+export function dayWord(ms: number, from: string, to: string): string {
+  const d = daysApart(ms, from, to);
+  if (Math.abs(d) > 1) return d > 0 ? `In ${d} days` : `${-d} days ago`;
   return d > 0 ? "Tomorrow" : d < 0 ? "Yesterday" : "Today";
 }
 
@@ -336,7 +343,7 @@ export function placeLabel(p: Place): string {
 
 /** One line per clock, for pasting into a chat: "4:35 PM India = 6:05 AM New York, ...". */
 export function shareText(from: Place, places: Place[], at: number): string {
-  const lines = [`${timeIn(from.zone, at)} ${from.name} (${dateIn(from.zone, at)})`];
+  const lines = [`${timeIn(from.zone, at)} ${placeLabel(from)} (${dateIn(from.zone, at)})`];
   for (const p of places) {
     if (p.zone === from.zone && p.city === from.city) continue;
     const dw = dayWord(at, from.zone, p.zone);

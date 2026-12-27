@@ -9,8 +9,8 @@ describe("eventLength", () => {
   it("counts an end before the start as the next day", () => {
     expect(eventLength("2026-12-10", "23:00", "01:00")).toBe(7200);
   });
-  it("keeps a zero-length event at zero", () => {
-    expect(eventLength("2026-12-10", "09:00", "09:00")).toBe(0);
+  it("counts equal times as a whole day, which is what gets saved", () => {
+    expect(eventLength("2026-12-10", "09:00", "09:00")).toBe(86_400);
   });
 });
 
@@ -37,5 +37,22 @@ describe("eventWhen", () => {
   });
   it("names both days when it runs past midnight", () => {
     expect(eventWhen({ start: at(9, 22), end: at(10, 1), all_day: false })).toBe(`${dayShort(at(9) * 1000)}, ${time(at(9, 22) * 1000)} – ${dayShort(at(10) * 1000)}, ${time(at(10, 1) * 1000)} · 3h`);
+  });
+});
+
+const inZone = (tz: string, f: () => void) => {
+  const was = process.env.TZ;
+  process.env.TZ = tz;
+  try {
+    f();
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+};
+
+describe("the length shown is the length saved", () => {
+  it("counts a night the clocks change", () => {
+    inZone("America/New_York", () => expect(eventLength("2024-03-09", "23:00", "04:00")).toBe(4 * 3600));
   });
 });

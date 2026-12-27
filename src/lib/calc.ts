@@ -3,7 +3,7 @@
 //
 // Grammar:
 //   expr   = term (("+" | "-") term)*
-//   term   = unary (("*" | "/" | "%") unary)*
+//   term   = unary (("*" | "/" | "%" | "% of") unary)*
 //   unary  = "-" unary | "+" unary | power
 //   power  = atom postfix-percent? ("^" unary)?
 //   atom   = number | name | name "(" expr ")" | "(" expr ")"
@@ -30,11 +30,26 @@ const CONSTS: Record<string, number> = { pi: Math.PI, e: Math.E };
 
 const TRIG = new Set(["sin", "cos", "tan"]);
 
-/** 0 when `v` is only the rounding error of a number as big as `size`:
- *  sin(pi) is 1.2e-16, because pi itself is rounded. Judged where the error
- *  arises, so a small real answer such as sin(30)/10000000 stays. */
-const dropNoise = (v: number, size: number) =>
-  Math.abs(v) <= 4 * Number.EPSILON * size ? 0 : v;
+/** A number and how far off it may be. Only sin, cos and tan bring an error
+ *  in: sin(pi) is 1.2e-16, because pi itself is rounded. It is carried along
+ *  from there, so sums without them keep their exact values and a small real
+ *  answer such as sin(30)/10000000 stays. */
+type Val = { v: number; err: number };
+/** 0 when nothing is left of `v` but its error. */
+const dropNoise = ({ v, err }: Val): Val => (Math.abs(v) <= err ? { v: 0, err } : { v, err });
+/** Past this, the angle's own rounding says nothing about the answer. */
+const MOST_NOISE = 1e-9;
+const EPS = Number.EPSILON;
+
+const own = <T>(o: Record<string, T>, k: string): T | undefined => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
+
+function applied(name: string, f: (x: number) => number, x: Val): Val {
+  const v = f(x.v);
+  if (TRIG.has(name)) return dropNoise({ v, err: Math.min(4 * EPS * Math.abs(x.v), MOST_NOISE) + x.err });
+  if (!x.err) return { v, err: 0 };
+  const off = Math.max(Math.abs(f(x.v + x.err) - v), Math.abs(f(x.v - x.err) - v));
+  return { v, err: Number.isFinite(off) ? off : 0 };
+}
 
 type Tok = { t: "num"; v: number } | { t: "op"; v: string } | { t: "name"; v: string };
 
@@ -43,7 +58,7 @@ function tokenize(src: string): Tok[] | null {
   let i = 0;
   while (i < src.length) {
     const c = src[i];
-    if (c === " ") {
+    if (/\s/.test(c)) {
       i++;
     } else if (/[0-9.]/.test(c)) {
       // Thousands separators are allowed inside a number: 12,500.75
@@ -87,42 +102,48 @@ export function calc(src: string): number | null {
     .replace(/^(?:what(?:'s| is)|calc(?:ulate)?)\s+/i, "")
     .replace(/\*\*/g, "^");
   if (!text || text.length > 200) return null;
-  // "15% of 80" -> 15/100*80, binding only the number (or bracket) before
-  // it, so "50% of 80 + 20" is 60, not 50% of 100.
-  if (/%\s*of\s/i.test(text)) {
-    const rewritten = text.replace(/(\([^()]*\)|\d+(?:\.\d+)?)\s*%\s*of\s+/gi, "$1/100*");
-    return rewritten === text ? null : calc(rewritten);
-  }
   const toks = tokenize(text);
   if (!toks || toks.length < 2) return null;
   if (!toks.some((t) => t.t === "op" || t.t === "name")) return null;
-  // With sin, cos or tan about, a sum that should cancel leaves noise too:
-  // sin(pi/6) - 0.5. Plain sums keep their exact values.
-  const hasTrig = toks.some((t) => t.t === "name" && TRIG.has(t.v));
   let p = 0;
   const peek = () => toks[p];
   const isOp = (v: string) => peek()?.t === "op" && peek()!.v === v;
 
+  /** "15% of 80" is 15/100*80: it binds like a multiplication, so
+   *  "50% of 80 + 20" is 60, not 50% of 100. */
+  const isPercentOf = () => {
+    const next = toks[p + 1];
+    return isOp("%") && next?.t === "name" && next.v === "of";
+  };
+
   // Only a standalone postfix percentage is relative in addition/subtraction.
-  type Operand = { value: number; percent?: boolean };
-  const expr = (): number => {
-    let v = term().value;
+  type Operand = Val & { percent?: boolean };
+  const times = (a: Val, b: Val): Val => ({ v: a.v * b.v, err: Math.abs(a.v) * b.err + Math.abs(b.v) * a.err });
+  const over = (a: Val, b: Val): Val => ({ v: a.v / b.v, err: a.err / Math.abs(b.v) + (Math.abs(a.v) * b.err) / (b.v * b.v) });
+  const expr = (): Val => {
+    let left: Val = term();
     while (isOp("+") || isOp("-")) {
       const op = toks[p++].v;
       const r = term();
-      const d = r.percent ? v * r.value : r.value;
-      const sum = op === "+" ? v + d : v - d;
-      v = hasTrig ? dropNoise(sum, Math.max(Math.abs(v), Math.abs(d))) : sum;
+      const d = r.percent ? times(left, r) : r;
+      const v = op === "+" ? left.v + d.v : left.v - d.v;
+      const err = left.err + d.err;
+      // A sum that should cancel leaves noise too: sin(pi/6) - 0.5.
+      left = err ? dropNoise({ v, err: err + EPS * Math.max(Math.abs(left.v), Math.abs(d.v)) }) : { v, err: 0 };
     }
-    return v;
+    return left;
   };
   const term = (): Operand => {
     let left = unary();
     while (isOp("*") || isOp("/") || isOp("%")) {
+      if (isPercentOf()) {
+        p += 2;
+        left = times(over(left, { v: 100, err: 0 }), unary());
+        continue;
+      }
       const op = toks[p++].v;
-      const r = unary().value;
-      const v = left.value;
-      left = { value: op === "*" ? v * r : op === "/" ? v / r : v % r };
+      const r = unary();
+      left = op === "*" ? times(left, r) : op === "/" ? over(left, r) : { v: left.v % r.v, err: left.err };
     }
     return left;
   };
@@ -130,7 +151,7 @@ export function calc(src: string): number | null {
     if (isOp("-") || isOp("+")) {
       const op = toks[p++].v;
       const r = unary();
-      return op === "-" ? { ...r, value: -r.value } : r;
+      return op === "-" ? { ...r, v: -r.v } : r;
     }
     return power();
   };
@@ -142,40 +163,40 @@ export function calc(src: string): number | null {
       (!next || (next.t === "op" && ["+", "-", "*", "/", "^", ")"].includes(next.v)));
     if (percent) {
       p++;
-      base /= 100;
+      base = over(base, { v: 100, err: 0 });
     }
     if (isOp("^")) {
       p++;
-      return { value: Math.pow(base, unary().value) };
+      const to = unary().v;
+      return applied("^", (x) => Math.pow(x, to), base);
     }
-    return { value: base, percent };
+    return { ...base, percent };
   };
-  const atom = (): number => {
+  const inBrackets = (): Val => {
+    const v = expr();
+    if (!isOp(")")) throw new Error("bracket");
+    p++;
+    return v;
+  };
+  const atom = (): Val => {
     const t = toks[p++];
     if (!t) throw new Error("end");
-    if (t.t === "num") return t.v;
-    if (t.t === "op" && t.v === "(") {
-      const v = expr();
-      if (!isOp(")")) throw new Error("bracket");
-      p++;
-      return v;
-    }
+    if (t.t === "num") return { v: t.v, err: 0 };
+    if (t.t === "op" && t.v === "(") return inBrackets();
     if (t.t === "name") {
-      if (t.v in CONSTS) return CONSTS[t.v];
-      const f = FUNCS[t.v];
+      const c = own(CONSTS, t.v);
+      if (c !== undefined) return { v: c, err: 0 };
+      const f = own(FUNCS, t.v);
       if (f && isOp("(")) {
         p++;
-        const v = expr();
-        if (!isOp(")")) throw new Error("bracket");
-        p++;
-        return TRIG.has(t.v) ? dropNoise(f(v), Math.abs(v)) : f(v);
+        return applied(t.v, f, inBrackets());
       }
     }
     throw new Error("unexpected");
   };
 
   try {
-    const v = expr();
+    const { v } = expr();
     if (p !== toks.length || !Number.isFinite(v)) return null;
     return v;
   } catch {

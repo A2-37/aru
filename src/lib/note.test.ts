@@ -64,3 +64,25 @@ describe("toggleTask", () => {
     expect(renderNote(note, true)).not.toContain("disabled");
   });
 });
+
+describe("links between notes", () => {
+  it("tells names apart by capitals, then falls back", () => {
+    expect(findNote(["foo.md", "Foo.md"], "Foo")).toBe("Foo.md");
+    expect(findNote(["foo.md", "Foo.md"], "foo")).toBe("foo.md");
+    expect(findNote(["Foo.md"], "FOO")).toBe("Foo.md");
+  });
+
+  it("reads a web-style path", () => {
+    expect(linkedNote("Budget%23Q1.md")).toBe("Budget#Q1");
+    expect(linkedNote("Plan.md?view=read")).toBe("Plan");
+    expect(linkedNote("Plan.md#Part%20two")).toBe("Plan");
+  });
+
+  it("follows a path from the note it is in", () => {
+    const files = ["Budget.md", "Work/Budget.md", "Work/Today.md", "Work/Old/Plan.md"];
+    expect(findNote(files, "../Budget", "Work/Today.md")).toBe("Budget.md");
+    expect(findNote(files, "Budget", "Work/Today.md")).toBe("Work/Budget.md");
+    expect(findNote(files, "Budget")).toBe("Budget.md");
+    expect(findNote(files, "../../Plan", "Today.md")).toBe("Work/Old/Plan.md");
+  });
+});

@@ -138,3 +138,9 @@ describe("text", () => {
     expect(isUrl("see https://x.com")).toBe(false);
   });
 });
+
+describe("initials of rare letters", () => {
+  it("keeps the whole letter", () => {
+    expect(initials("𐐨 Smith")).toBe("𐐀S");
+  });
+});

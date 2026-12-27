@@ -20,8 +20,10 @@ export type NewsState = {
   checked_at: number | null;
 };
 
-/** A story's time: the feed's date, or when Aru first saw it. */
-export const storyTime = (s: NewsStory) => s.published ?? s.seen_at;
+/** A story's time: the feed's date, or when Aru first saw it. A date still to
+ *  come (a wrong clock or a planned post) counts as when it was seen, or it
+ *  would stay on top as new until that day. */
+export const storyTime = (s: NewsStory) => (s.published === null ? s.seen_at : Math.min(s.published, s.seen_at));
 
 export type NewsView = {
   /** Breaking or cool stories from the last day, newest first. */
