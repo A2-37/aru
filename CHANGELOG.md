@@ -17,6 +17,7 @@ Notable changes are summarized here. See the linked release notes for details.
 - **Linux:** **Command helper only suggests packages your system has,** on Ubuntu, Debian and Alpine.
 - **Linux:** **The media buttons act on the player you see,** also without `gdbus`.
 - **Linux:** **Volume, brightness, Bluetooth, dark mode and window tools come back by themselves** when the sound server, Bluetooth or your window manager starts late or restarts.
+- **Linux:** **The notch keeps working while your keyring waits for its password,** as after an automatic login.
 - **Linux:** **Apps show the right name and icon** in your language, and the battery is right with two batteries.
 - **Linux:** **"What's using this file" finds more,** also a file that is open under another name.
 - **Mac:** **Window tools move the right window,** with several open or on a second screen, and say what couldn't be moved.
