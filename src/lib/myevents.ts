@@ -36,6 +36,19 @@ export function skippedTime(secs: number, t: string): boolean {
   return d.getHours() !== hh % 24 || d.getMinutes() !== mm;
 }
 
+const dayMs = (v: string) => (/^\d{4}-\d\d-\d\d$/.test(v) ? Date.parse(v) : NaN);
+
+/** How many days the last day is after the first; 0 when it's before, or either is half typed. */
+export function daysAfter(first: string, last: string): number {
+  return Math.max(0, Math.round((dayMs(last) - dayMs(first)) / 86_400_000)) || 0;
+}
+
+/** The date this many days later, or "" when there's none to give. */
+export function dayPlus(date: string, days: number): string {
+  const d = new Date(dayMs(date) + days * 86_400_000);
+  return Number.isNaN(d.getTime()) || d.getUTCFullYear() > 9999 ? "" : d.toISOString().slice(0, 10);
+}
+
 /** Start/end secs from the editor fields. A timed event that ends at or
  *  before its start time runs past midnight; all-day events end the
  *  midnight after their last day. NaN for a time that can't be: blank, or

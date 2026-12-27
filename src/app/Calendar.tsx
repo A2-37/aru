@@ -8,7 +8,7 @@ import { dateText } from "../lib/intl";
 import { useAsync, useCached, useEvent, useJsonSetting, useNow } from "../lib/hooks";
 import { calendarShortcut } from "../lib/calendar-shortcuts";
 import { eventDescriptionText, isWebUrl, meetingUrl } from "../lib/links";
-import { editorTimes, fromInputs, myEventId, skippedTime, toInputs } from "../lib/myevents";
+import { dayPlus, daysAfter, editorTimes, fromInputs, myEventId, skippedTime, toInputs } from "../lib/myevents";
 import { eventLength, eventWhen, lengthText } from "../lib/event-times";
 import { CopyLink, Linked } from "../ui/links";
 import { Notice, Spinner, Switch } from "../ui/controls";
@@ -448,6 +448,19 @@ function EventEditor({ initial, onClose, onSaved }: { initial: MyEvent; onClose:
     (why) => why && setErr(why),
   );
 
+  // Moving the first day keeps the length: a birthday set back to 1998 is
+  // still one day, not 28 years. (Half-typed years pass through here too.)
+  const span = useRef(daysAfter(s.date, lastDay));
+  const moveDate = (v: string) => {
+    setDate(v);
+    const last = dayPlus(v, span.current);
+    if (last) setEndDate(last);
+  };
+  const moveLast = (v: string) => {
+    setEndDate(v);
+    if (v) span.current = daysAfter(date, v);
+  };
+
   // Moving the start time keeps the length, like Google Calendar.
   const moveFrom = (v: string) => {
     const len = eventLength(date, from, to);
@@ -526,11 +539,11 @@ function EventEditor({ initial, onClose, onSaved }: { initial: MyEvent; onClose:
           </button>
         </div>
         <div className="ev-when">
-          <input className="field" type="date" value={date} onChange={(x) => setDate(x.target.value)} aria-label={allDay ? "First day" : "Date"} required />
+          <input className="field" type="date" value={date} onChange={(x) => moveDate(x.target.value)} aria-label={allDay ? "First day" : "Date"} required />
           {allDay ? (
             <>
               <span className="faint">to</span>
-              <input className="field" type="date" value={endDate < date ? date : endDate} min={date} onChange={(x) => setEndDate(x.target.value)} aria-label="Last day" />
+              <input className="field" type="date" value={endDate < date ? date : endDate} min={date} onChange={(x) => moveLast(x.target.value)} aria-label="Last day" />
             </>
           ) : (
             <>

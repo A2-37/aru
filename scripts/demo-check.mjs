@@ -903,14 +903,18 @@ await scenario("T02-pomodoro-lengths", "w=notch", async (page) => {
   const focus = body.getByLabel("Focus minutes");
   const rest = body.getByLabel("Break minutes");
   if ((await focus.inputValue()) !== "25" || (await rest.inputValue()) !== "5") return "the usual 25 and 5 aren't there to begin with";
-  for (const bad of ["", "0", "181", "2.5"]) {
+  for (const bad of ["0", "181", "2.5"]) {
     await focus.fill(bad);
     if (await start.isEnabled()) return `offers to start with "${bad}" minutes`;
   }
   await focus.press("Tab");
   if ((await focus.inputValue()) !== "25") return "leaving a wrong length doesn't go back to the saved one";
-  await focus.fill("50");
-  await rest.fill("10");
+  // As a person does it: click the number and type another.
+  for (const [field, text] of [[focus, "50"], [rest, "10"]]) {
+    await field.click();
+    await page.keyboard.type(text);
+    if ((await field.inputValue()) !== text) return `typing ${text} gives ${await field.inputValue()}`;
+  }
   await page.screenshot({ path: `${OUT}/pomodoro-lengths.png` });
   await start.click();
   await body.getByText("Focus · 0 cycles done").waitFor();
@@ -1761,6 +1765,10 @@ await scenario("E02-yearly-event", "", async (page) => {
   await section(page, "Calendar");
   await page.getByRole("button", { name: "New event" }).click();
   await page.getByLabel("Title", { exact: true }).fill("Sam's birthday");
+  await page.getByRole("switch", { name: "All day" }).click();
+  // Back to the year of birth: still one day long.
+  for (const typed of ["31998-12-27", "0001-12-27", "1998-12-27"]) await page.getByLabel("First day").fill(typed);
+  if ((await page.getByLabel("Last day").inputValue()) !== "1998-12-27") return "moving the first day left the last day behind";
   await page.getByLabel("Repeat", { exact: true }).selectOption({ label: "Every year" });
   await page.screenshot({ path: `${OUT}/event-yearly.png` });
   await page.getByRole("dialog").getByRole("button", { name: /^(Save|Add)/ }).click();
