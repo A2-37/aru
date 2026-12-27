@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Allow or Deny Antigravity from the notch.** Turn on **Approve Antigravity from the notch** in Settings, or press Connect Antigravity in Agents. Commands, connected tools and file changes it would ask about show up on the notch, and your own rules in Antigravity still count. Tried with Antigravity's terminal version.
+
 ## [0.3.39](docs/releases/v0.3.39.md)
 
 - **Kilo Code in Agents.** Its sessions show up by themselves, from the terminal and from its editor extensions. Turn on **Approve Kilo from the notch** in Settings to Allow or Deny what it asks.

@@ -27,7 +27,8 @@ const touches = (...globs) => ALL || changed.some((f) => globs.some((g) => match
 // ---- what runs here
 const rust = touches("src-tauri/**");
 const face = touches("src/**", "dev/demo/**", "index.html", "scripts/demo-check.mjs", "package.json");
-const agents = touches("src-tauri/src/{agents,always,judge,usage,terminal,claude_*,copilot,opencode}*", "src/notch/panels/{agents,judge}*", "scripts/verify/claude.py");
+const agents = touches("src-tauri/src/{agents,always,judge,usage,terminal,claude_*,copilot,opencode,antigravity_ask}*", "src/notch/panels/{agents,judge}*", "scripts/verify/claude.py");
+const antigravity = touches("src-tauri/src/{agents,antigravity_ask}*", "scripts/verify/antigravity.py") && spawnSync(process.env.AGY ?? "agy", ["--version"]).status === 0;
 const app = rust || touches("src/main.tsx", "src/notch/Notch.tsx", "src/styles/{base,notch}.css", "scripts/verify/app.py");
 const linux = process.platform === "linux";
 
@@ -36,7 +37,7 @@ const DEMO = [
   [["src/notch/**", "src/styles/**", "src/ui/**"], "notch-panels,tips-inside"],
   [["src/app/**", "src/styles/**", "src/ui/**"], "main-sections"],
   [["src/notch/Notch.tsx"], "levels,update-,N01,T01"],
-  [["src/notch/panels/{agents,judge}*"], "A01,P01-c,P02,P03,P04"],
+  [["src/notch/panels/{agents,judge}*"], "A01,P01-c,P02,P03,P04,P05"],
   [["src/notch/panels/tools*", "src/notch/tools/**", "src/overlay/**"], "tools-"],
   [["src/notch/panels/google*", "src/app/Inbox*", "src/lib/{unread,mail}*"], "M0,I0,mail"],
   [["src/notch/command*"], "B01"],
@@ -69,6 +70,7 @@ const steps = [
   { if: linux && ALL, name: "and doesn't grow", run: [...py, "leaks", "30"] },
   { if: linux && app, name: "and stops", run: [...py, "stop"] },
   { if: linux && agents, name: "real Claude Code asks it", run: ["python3", "scripts/verify/claude.py"] },
+  { if: linux && antigravity, name: "real Antigravity asks it", run: ["python3", "scripts/verify/antigravity.py"] },
 ].filter((s) => s.if);
 
 // ---- what GitHub runs: read from the workflows themselves, so never stale

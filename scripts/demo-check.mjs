@@ -827,7 +827,7 @@ await scenario("P04-no-always-allow", "w=notch&fixture=undelivered", async (page
   return "";
 });
 
-// P05: Copilot's and Kilo's requests are answered from the notch, OpenCode's question is
+// P05: Copilot's, Kilo's and Antigravity's requests are answered from the notch, OpenCode's question is
 // only shown, and each is offered its own connection until it has one.
 await scenario("P05-copilot-and-opencode", "w=notch&fixture=more-agents", async (page) => {
   await openBoard(page, "Agents");
@@ -848,6 +848,12 @@ await scenario("P05-copilot-and-opencode", "w=notch&fixture=more-agents", async 
   await kilo.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Connect Kilo" }).click();
   await page.getByText("Works in Kilo sessions you start from now on.").waitFor();
+  const agy = page.getByRole("region", { name: /garden asks for permission/ });
+  if (!/Tomatoes by the wall/.test(await agy.innerText()) || !(await agy.getByRole("button", { name: "Answer in Antigravity" }).count())) return "doesn't show Antigravity's file, or where else to answer";
+  await agy.getByRole("button", { name: "Allow once" }).click();
+  await agy.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Connect Antigravity" }).click();
+  await page.getByText("Works in Antigravity sessions you start from now on.").waitFor();
   return "";
 });
 
