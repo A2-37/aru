@@ -34,11 +34,13 @@ pub const TASK: &str = "Aru start";
 const ARG: &str = "--background";
 
 /// The startup list value tauri-plugin-autostart writes for this exe.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn expected_run_value(exe: &str) -> String {
     format!("{exe} {ARG}")
 }
 
 /// Whether an existing startup list value already starts this exe.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn run_value_ok(current: Option<&str>, exe: &str) -> bool {
     current.is_some_and(|v| v.trim().eq_ignore_ascii_case(&expected_run_value(exe)))
 }
@@ -445,6 +447,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn run_value() -> Option<String> {
         None
     }

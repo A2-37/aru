@@ -92,13 +92,37 @@ fn split_args(s: &str) -> Vec<String> {
 
 /// Which saved entry a running window should fill: the first entry not yet
 /// placed whose program matches. Matching is by Store id when the entry has
-/// one, else by program path (case-insensitive).
+/// one, else by program path.
 pub fn matches(entry: &AppWin, path: &str, aumid: Option<&str>) -> bool {
     match (&entry.aumid, aumid) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         (Some(_), None) => false,
-        (None, _) => !entry.path.is_empty() && entry.path.eq_ignore_ascii_case(path),
+        (None, _) => !entry.path.is_empty() && same_path(&entry.path, path),
     }
+}
+
+/// One program's path, written two ways? Windows doesn't mind the case.
+/// Elsewhere the disk decides: some hold both "Foo" and "foo".
+pub fn same_path(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    let same_file = || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b);
+    a == b || (a.to_lowercase() == b.to_lowercase() && (a.contains('\\') || same_file()))
+}
+
+/// What to say of an app that didn't get all its windows in place. `there`
+/// is how many it has.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn left_over(name: &str, wanted: usize, there: usize, placed: usize, problem: Option<String>) -> Option<String> {
+    if placed >= wanted {
+        return None;
+    }
+    let windows = |n: usize| if n == 1 { "1 window".to_string() } else { format!("{n} windows") };
+    Some(match problem {
+        Some(p) => format!("{name}: {p}"),
+        None if there == 0 => format!("{name}: it has no window open"),
+        None if placed < wanted.min(there) => format!("{name}: {} wouldn't move", windows(wanted.min(there) - placed)),
+        None => format!("{name}: {} not open", windows(wanted - there)),
+    })
 }
 
 /// Clean a set from the UI: drop entries with nothing to launch, cap at 30.
@@ -259,7 +283,6 @@ mod imp {
 mod imp {
     use super::*;
     use crate::tools::wk::{geom, mac};
-    use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
     pub fn capture() -> Vec<AppWin> {
@@ -274,29 +297,23 @@ mod imp {
         let mut report = Report::default();
         let screens = mac::screens();
         // Group by app: a Mac app owns all its windows.
-        let mut order: Vec<String> = Vec::new();
-        let mut by_app: HashMap<String, Vec<&AppWin>> = HashMap::new();
+        let mut apps: Vec<Vec<&AppWin>> = Vec::new();
         for a in &list {
-            let k = a.path.to_lowercase();
-            if !by_app.contains_key(&k) {
-                order.push(k.clone());
+            match apps.iter_mut().find(|wins| same_path(&wins[0].path, &a.path)) {
+                Some(wins) => wins.push(a),
+                None => apps.push(vec![a]),
             }
-            by_app.entry(k).or_default().push(a);
         }
-        for k in order {
-            let wins = &by_app[&k];
+        for wins in apps {
             let first = wins[0];
-            let pid = match mac::pid_for_bundle_path(&first.path) {
-                Some(pid) => {
-                    report.moved += wins.len();
-                    pid
-                }
+            let running = mac::pid_for_bundle_path(&first.path);
+            let pid = match running {
+                Some(pid) => pid,
                 None => {
                     if let Err(e) = mac::open_app(&first.path) {
                         report.failed.push(format!("{}: {e}", first.name));
                         continue;
                     }
-                    report.started += wins.len();
                     let deadline = Instant::now() + Duration::from_secs(20);
                     let mut got = None;
                     while Instant::now() < deadline {
@@ -318,7 +335,14 @@ mod imp {
                 }
             };
             let rects: Vec<Rect> = wins.iter().map(|w| geom::fit_rect(&w.rect, &screens)).collect();
-            mac::place_windows(pid, &rects);
+            let (there, placed) = (mac::window_count(pid), mac::place_windows(pid, &rects));
+            if running.is_some() {
+                report.moved += placed;
+            } else {
+                // It did start, wherever its windows are.
+                report.started += placed.max(1);
+            }
+            report.failed.extend(left_over(&first.name, wins.len(), there, placed, mac::move_problem()));
         }
         report
     }
@@ -346,13 +370,15 @@ mod imp {
             .collect()
     }
 
-    fn place(id: u32, a: &AppWin, screens: &[Rect]) {
-        linux::move_to(id, &geom::fit_rect(&a.rect, screens));
+    /// None: it's where it belongs. Else what to say.
+    fn place(id: u32, a: &AppWin, screens: &[Rect]) -> Option<String> {
+        let moved = linux::move_to(id, &geom::fit_rect(&a.rect, screens));
         match a.state.as_str() {
             "max" => linux::maximise(id, true),
             "min" => linux::minimise(id),
             _ => {}
         }
+        (!moved).then(|| format!("{}: its window wouldn't move", if a.title.is_empty() { &a.name } else { &a.title }))
     }
 
     pub fn launch(list: Vec<AppWin>) -> Report {
@@ -366,8 +392,10 @@ mod imp {
         for a in &list {
             if let Some((id, _)) = before.iter().find(|(id, path)| !used.contains(id) && matches(a, path, None)) {
                 used.insert(*id);
-                place(*id, a, &screens);
-                report.moved += 1;
+                match place(*id, a, &screens) {
+                    None => report.moved += 1,
+                    Some(why) => report.failed.push(why),
+                }
                 continue;
             }
             match linux::launch(Path::new(&a.path)) {
@@ -389,7 +417,7 @@ mod imp {
                 // It can still be laying itself out.
                 std::thread::sleep(Duration::from_millis(250));
                 used.insert(*id);
-                place(*id, a, &screens);
+                report.failed.extend(place(*id, a, &screens));
                 false
             });
         }
@@ -424,6 +452,29 @@ mod tests {
         let calc = w(r"C:\Windows\System32\ApplicationFrameHost.exe", Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
         assert!(matches(&calc, "whatever", Some("microsoft.windowscalculator_8wekyb3d8bbwe!app")));
         assert!(!matches(&calc, r"C:\Windows\System32\ApplicationFrameHost.exe", None));
+    }
+
+    #[test]
+    fn two_programs_that_differ_in_case_are_two() {
+        let d = std::env::temp_dir().join(format!("aru-same-path-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (big, small) = (d.join("Foo"), d.join("foo"));
+        std::fs::write(&big, "1").unwrap();
+        let one_file = small.exists();
+        std::fs::write(&small, "2").unwrap();
+        let (big, small) = (big.to_str().unwrap(), small.to_str().unwrap());
+        assert_eq!(same_path(big, small), one_file || cfg!(windows));
+        assert!(same_path("/Applications/A.app/", "/Applications/A.app"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn windows_that_didnt_move_are_told() {
+        assert_eq!(left_over("Foo", 2, 3, 2, None), None);
+        assert_eq!(left_over("Foo", 2, 2, 0, Some("Allow Aru".into())).as_deref(), Some("Foo: Allow Aru"));
+        assert_eq!(left_over("Foo", 2, 0, 0, None).as_deref(), Some("Foo: it has no window open"));
+        assert_eq!(left_over("Foo", 2, 2, 1, None).as_deref(), Some("Foo: 1 window wouldn't move"));
+        assert_eq!(left_over("Foo", 3, 1, 1, None).as_deref(), Some("Foo: 2 windows not open"));
     }
 
     #[test]

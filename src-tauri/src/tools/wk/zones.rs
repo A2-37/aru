@@ -88,10 +88,16 @@ pub fn reload_keys(app: &AppHandle) {
 
 /// Put the window you're using into zone `index` on its own screen.
 pub fn snap(index: usize) -> Result<String, String> {
+    let (h, name) = imp::target().ok_or("Click the window you want to place first, then pick a zone.")?;
+    put(h, name, index)
+}
+
+/// The window is found once and stays the same to the end: another can come
+/// to the front meanwhile.
+fn put(h: isize, name: String, index: usize) -> Result<String, String> {
     let cfg = config();
     let zone = cfg.zones.get(index).ok_or("That zone isn't in the layout")?;
-    let (h, name) = imp::target().ok_or("Click the window you want to place first, then pick a zone.")?;
-    let work = imp::work_of(h).ok_or("Can't find that window's screen")?;
+    let work = imp::work_of(h).ok_or_else(|| imp::problem().unwrap_or_else(|| "Can't find that window's screen".into()))?;
     let r = geom::zone_rect(zone, &work, cfg.gap);
     if !imp::move_to(h, &r) {
         return Err(imp::problem().unwrap_or_else(|| format!("{name} wouldn't move. Apps running as administrator can't be moved by Aru.")));
@@ -102,26 +108,26 @@ pub fn snap(index: usize) -> Result<String, String> {
 
 /// Step the window you're using to the next or previous zone.
 pub fn step(forward: bool) -> Result<String, String> {
-    let cfg = config();
-    let (h, _) = imp::target().ok_or("No window to move")?;
-    let next = geom::step_zone(placed(h), cfg.zones.len(), forward).ok_or("The layout has no zones")?;
-    snap(next)
+    let (h, name) = imp::target().ok_or("No window to move")?;
+    let next = geom::step_zone(placed(h), config().zones.len(), forward).ok_or("The layout has no zones")?;
+    put(h, name, next)
 }
 
-/// Fill the zones with the open windows on the main screen, front to back.
+/// Fill the zones with the open windows on the screen you're using, front
+/// to back.
 pub fn fill() -> Result<usize, String> {
     let cfg = config();
-    let wins = imp::windows_to_fill();
     let mut n = 0;
-    for (i, (h, work)) in wins.into_iter().take(cfg.zones.len()).enumerate() {
-        let r = geom::zone_rect(&cfg.zones[i], &work, cfg.gap);
-        if imp::move_to(h, &r) {
-            remember(h, i);
+    for (h, work) in imp::windows_to_fill() {
+        let Some(zone) = cfg.zones.get(n) else { break };
+        // (One that won't move leaves its zone to the next.)
+        if imp::move_to(h, &geom::zone_rect(zone, &work, cfg.gap)) {
+            remember(h, n);
             n += 1;
         }
     }
     if n == 0 {
-        return Err("No windows to arrange on this screen".into());
+        return Err(imp::fill_problem().unwrap_or_else(|| "No windows to arrange on this screen".into()));
     }
     Ok(n)
 }
@@ -191,6 +197,9 @@ mod imp {
         win::move_to(h, r)
     }
     pub fn problem() -> Option<String> {
+        None
+    }
+    pub fn fill_problem() -> Option<String> {
         None
     }
     pub fn screens() -> Vec<Rect> {
@@ -478,26 +487,31 @@ mod imp {
     use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 
     pub fn target() -> Option<(isize, String)> {
-        mac::target_app().map(|(pid, name)| (pid as isize, name))
+        mac::target_window()
     }
-    pub fn work_of(pid: isize) -> Option<Rect> {
-        let f = mac::focused_frame(pid as i32)?;
+    pub fn work_of(h: isize) -> Option<Rect> {
+        on_screen(&mac::frame(h)?)
+    }
+    fn on_screen(r: &Rect) -> Option<Rect> {
         let screens = mac::screens();
-        (!screens.is_empty()).then(|| screens[geom::best_screen(&f, &screens)])
+        (!screens.is_empty()).then(|| screens[geom::best_screen(r, &screens)])
     }
-    pub fn move_to(pid: isize, r: &Rect) -> bool {
-        mac::move_focused(pid as i32, r)
+    pub fn move_to(h: isize, r: &Rect) -> bool {
+        mac::move_window(h, r)
     }
     pub fn problem() -> Option<String> {
+        mac::move_problem()
+    }
+    pub fn fill_problem() -> Option<String> {
         mac::move_problem()
     }
     pub fn screens() -> Vec<Rect> {
         mac::screens()
     }
     pub fn windows_to_fill() -> Vec<(isize, Rect)> {
-        // One window per app (each app's focused window), on the main screen.
-        let Some(work) = mac::screens().into_iter().next() else { return Vec::new() };
-        mac::regular_apps_front_to_back().into_iter().map(|pid| (pid as isize, work)).collect()
+        let work = target().and_then(|(h, _)| work_of(h)).or_else(|| mac::screens().into_iter().next());
+        let Some(work) = work else { return Vec::new() };
+        mac::app_windows().into_iter().filter(|w| on_screen(&w.rect) == Some(work)).map(|w| (w.handle, work)).collect()
     }
     pub fn start(app: &AppHandle) {
         mac::start_tracking(app);
@@ -568,6 +582,9 @@ mod imp {
     }
     pub fn problem() -> Option<String> {
         Some("That window doesn't let itself be moved.".into())
+    }
+    pub fn fill_problem() -> Option<String> {
+        None
     }
     pub fn screens() -> Vec<Rect> {
         linux::screens()

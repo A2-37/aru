@@ -170,12 +170,11 @@ mod imp {
     pub fn list() -> Result<Vec<Win>, String> {
         Ok(mac::all_windows()?
             .into_iter()
-            .map(|w| Win { id: format!("{}:{}", w.pid, w.index), app: w.app, title: w.title, minimized: false })
+            .map(|w| Win { id: w.id, app: w.app, title: w.title, minimized: false })
             .collect())
     }
     pub fn focus(id: &str) -> Result<(), String> {
-        let (pid, idx) = id.split_once(':').ok_or("bad window")?;
-        mac::raise(pid.parse().map_err(|_| "bad window")?, idx.parse().map_err(|_| "bad window")?)
+        mac::raise(id)
     }
     pub fn next() -> Result<(), String> {
         mac::next_window_of_front_app()
