@@ -497,6 +497,17 @@ await check("write-draft-kept", async (page) => {
   return "";
 }, "w=notch", undefined, SYSTEMS.windows);
 
+// A Mac doesn't let Aru hear the keyboard until it's allowed: say so, then stop saying so.
+await check("write-snippets-mac", async (page) => {
+  await openBoard(page, "Snippets");
+  const note = page.locator(".notesp-new .notice", { hasText: "Accessibility" });
+  await note.waitFor({ timeout: 5000 });
+  await page.screenshot({ path: `${OUT}/write-snippets-mac.png` });
+  await note.getByRole("button", { name: "Allow" }).click();
+  await note.waitFor({ state: "detached", timeout: 2000 });
+  return "";
+}, "w=notch&access=no", undefined, SYSTEMS.mac);
+
 // Obsidian open on the same note: neither side's words may vanish.
 await scenario("vault-elsewhere", "fixture=vault-elsewhere", async (page) => {
   page.setDefaultTimeout(5000);

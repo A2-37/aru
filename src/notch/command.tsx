@@ -549,7 +549,7 @@ export function CommandBar(props: {
           void grabText((title, body = "") => props.flash(title, body));
         },
       },
-      ...(IS_MAC || (IS_LINUX && !LINUX_CAN.above)
+      ...(IS_LINUX && !LINUX_CAN.above
         ? []
         : [
             {
@@ -560,7 +560,7 @@ export function CommandBar(props: {
               run: () => {
                 done();
                 void pinFront()
-                  .then((w) => props.flash(w.pinned ? "Pinned on top" : "Unpinned", w.title))
+                  .then((w) => props.flash(w.pinned ? "Pinned on top" : "Unpinned", w.title || w.app))
                   .catch((e) => props.flash("Couldn't pin", errText(e)));
               },
             },

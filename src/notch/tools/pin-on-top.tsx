@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { Spinner } from "../../ui/controls";
 import type { ToolCtx, ToolDef } from "./types";
+import { IS_MAC } from "../../lib/platform";
 import { appName } from "./wk/apps";
 
 export type PinWin = { handle: number; title: string; app: string; pinned: boolean };
@@ -34,6 +35,7 @@ function PinOnTop({ fail }: ToolCtx) {
   return (
     <div className="pin-tool">
       <p className="faint">Click a window to keep it above all the others. Or open the command bar over any window and type “pin”.</p>
+      {IS_MAC && <p className="faint">When something covers it, a live copy shows on top. Click the copy to use the window. Needs Screen Recording access, and macOS shows its recording sign meanwhile.</p>}
       {!wins && <Spinner />}
       <ul className="list pin-list">
         {inOrder(wins ?? []).map((w) => (
@@ -41,8 +43,8 @@ function PinOnTop({ fail }: ToolCtx) {
             <button className={`pin-row ${w.pinned ? "on" : ""}`} aria-pressed={w.pinned} onClick={() => toggle(w)}>
               <Pin solid={w.pinned} aria-hidden />
               <span className="grow pin-text">
-                <span className="truncate">{w.title}</span>
-                <span className="faint truncate">{appName(w.app)}</span>
+                <span className="truncate">{w.title || appName(w.app)}</span>
+                {w.title && <span className="faint truncate">{appName(w.app)}</span>}
               </span>
               <span className="faint pin-does">{w.pinned ? "Unpin" : "Pin on top"}</span>
             </button>
@@ -60,7 +62,7 @@ export const tool: ToolDef = {
   blurb: "Keep any window above all the others.",
   icon: Pin,
   group: "Windows",
-  platforms: ["windows", "linux"],
+  platforms: ["windows", "mac", "linux"],
   linuxNeeds: "above",
   status: "ready",
   words: ["keep window visible", "always on top", "float window", "pin window", "keep on top"],

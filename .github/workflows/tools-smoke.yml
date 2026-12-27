@@ -1,5 +1,6 @@
 # Checks Tools panel native code on real Windows and Mac runners:
-# Text grab's OCR reads a picture of known text (`aru --ocr <png>`).
+# Text grab's OCR reads a picture of known text (`aru --ocr <png>`), and on the
+# Mac scripts/verify/mac-tools.py uses Snippets and Pin on top in the real app.
 name: Tools smoke test
 
 on:
@@ -9,6 +10,8 @@ on:
       - .github/workflows/tools-smoke.yml
       - src-tauri/src/tools/**
       - src-tauri/src/system/controls.rs
+      - src-tauri/src/snippets.rs
+      - scripts/verify/mac-tools.py
 
 permissions:
   contents: read
@@ -76,8 +79,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Build aru (debug)
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build aru (debug, bundled interface)
+        run: cargo build --locked --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
       - name: OCR reads a picture of text
         run: |
           python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" -q install pillow
@@ -94,3 +97,15 @@ jobs:
           out=$(src-tauri/target/debug/aru --ocr "$RUNNER_TEMP/ocr.png")
           echo "OCR: $out"
           echo "$out" | grep -q "brown fox" && echo "$out" | grep -q "reads this"
+      - name: Snippets, Pin on top and Monitor controls
+        run: python3 scripts/verify/mac-tools.py src-tauri/target/debug/aru shots
+      - name: Print screenshots (base64 JPEG)
+        if: always()
+        run: |
+          for f in shots/*.png; do
+            [ -f "$f" ] || continue
+            sips -s format jpeg -s formatOptions 55 --resampleWidth 1280 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "=====BEGIN $(basename "${f%.png}")"
+            base64 -i "${f%.png}.jpg" | fold -w 1000
+            echo "=====END"
+          done

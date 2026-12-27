@@ -1,6 +1,6 @@
-//! Pin on top: keep a window above all others. Windows, and
-//! Linux where the window manager can; macOS gives apps no public way to
-//! change another app's window level.
+//! Pin on top: keep a window above all others. Windows, and Linux where the
+//! window manager can. macOS gives apps no way to change another app's window
+//! level, so there a live copy stands in for a covered one (wk/mirror.rs).
 //!
 //! Actions: `windows` (open windows, each with `pinned`), `toggle`
 //! ({handle}) and `toggle_front` (the window in front, for the command bar,
@@ -35,7 +35,10 @@ pub fn call(_app: &AppHandle, action: &str, args: Value) -> Result<Value, String
     }
 }
 
-pub fn start(_app: &AppHandle) {}
+pub fn start(_app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    super::wk::mirror::start(_app);
+}
 
 #[cfg(windows)]
 mod imp {
@@ -176,14 +179,35 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     use super::Win;
-    const NO: &str = "Pin on top needs Windows: macOS doesn't let apps keep other apps' windows on top.";
+    use crate::tools::wk::{mac, mirror};
+
     pub fn windows() -> Vec<Win> {
-        Vec::new()
+        let mut pins = mirror::pinned();
+        let mut all: Vec<Win> = mac::app_windows()
+            .into_iter()
+            .map(|w| {
+                let before = pins.len();
+                pins.retain(|p| p.0 != w.handle);
+                Win { handle: w.handle as i64, title: w.title, app: w.name, pinned: pins.len() < before }
+            })
+            .collect();
+        // Minimised or on another Space, and still pinned.
+        all.extend(pins.into_iter().map(|(h, app, title)| Win { handle: h as i64, title, app, pinned: true }));
+        all
     }
+
     pub fn front() -> Option<isize> {
-        None
+        let (pid, _) = mac::target_app()?;
+        mac::app_windows().into_iter().find(|w| w.pid == pid).map(|w| w.handle)
     }
-    pub fn toggle(_h: isize) -> Result<Win, String> {
-        Err(NO.into())
+
+    pub fn toggle(h: isize) -> Result<Win, String> {
+        if let Some((_, app, title)) = mirror::pinned().into_iter().find(|p| p.0 == h) {
+            mirror::toggle(h, &app, &title, Default::default())?;
+            return Ok(Win { handle: h as i64, title, app, pinned: false });
+        }
+        let w = mac::app_windows().into_iter().find(|w| w.handle == h).ok_or("That window has closed.")?;
+        let pinned = mirror::toggle(h, &w.name, &w.title, w.rect)?;
+        Ok(Win { handle: h as i64, title: w.title, app: w.name, pinned })
     }
 }

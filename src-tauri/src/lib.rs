@@ -581,6 +581,7 @@ pub fn run() {
             commands::settings_all,
             commands::settings_set,
             commands::screens_info,
+            commands::snippets_access,
             commands::autostart_set,
             commands::autostart_get,
             commands::update_status,
