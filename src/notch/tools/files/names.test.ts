@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeCount, changedPart, filledName, repeats, withoutBlanks } from "./names";
+import { changeCount, changedPart, filledName, lastPart, repeats, withoutBlanks } from "./names";
 
 describe("changedPart", () => {
   const part = (from: string, to: string) => to.slice(...changedPart(from, to));
@@ -25,6 +25,18 @@ describe("filledName", () => {
     expect(filledName("$YY$MM$DD $USER", at)).toBe("260105 $USER");
   });
   it("leaves other names alone", () => expect(filledName("Cost in $.txt", at)).toBe("Cost in $.txt"));
+});
+
+describe("whole characters and names", () => {
+  it("marks a changed emoji whole", () => {
+    expect(changedPart("😀.txt", "😁.txt")).toEqual([0, 2]);
+    expect(changedPart("e\u0301.txt", "e\u0300.txt")).toEqual([0, 2]);
+  });
+  it("keeps a backslash in a Unix name", () => {
+    expect(lastPart("/data/Tax\\2025.pdf", false)).toBe("Tax\\2025.pdf");
+    expect(lastPart("C:\\data\\a.txt", true)).toBe("a.txt");
+    expect(lastPart("/data/folder/", false)).toBe("folder");
+  });
 });
 
 describe("withoutBlanks", () => {

@@ -32,14 +32,13 @@ import type { PanelProps } from "./index";
 import { CopyMark, UndoBar, useCopyFeedback, useUndo } from "../feedback";
 import { fileIcon } from "../fileicon";
 import { pasteSource } from "../tools/paste-as";
+import { baseName } from "../tools/files/shared";
 import { openTool } from "../tools/types";
 import { FILE_MANAGER, IS_MAC } from "../../lib/platform";
 import { ChromePicker, INCOGNITO, ProfileMark, openInChrome, targetName, useChromeProfiles } from "../chrome";
 
 /** Files dropped on the notch while the converter is open. */
 export const droppedFiles = createStore<string[]>([]);
-
-const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
 // ---------------------------------------------------------------- clipboard
 

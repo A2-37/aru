@@ -1,12 +1,26 @@
+/** What people see as one character: an emoji or a letter with its marks. */
+const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+const letters = (s: string) => (segmenter ? Array.from(segmenter.segment(s), (x) => x.segment) : Array.from(s));
+
 /** Where a new name differs from the old one: [start, end) in `to`, after
- *  taking off what both start and end with. Empty when nothing was added. */
+ *  taking off what both start and end with. Empty when nothing was added.
+ *  Never in the middle of a character. */
 export function changedPart(from: string, to: string): [number, number] {
-  const max = Math.min(from.length, to.length);
-  let a = 0;
-  while (a < max && from[a] === to[a]) a++;
+  const a = letters(from);
+  const b = letters(to);
+  const max = Math.min(a.length, b.length);
+  let head = 0;
+  while (head < max && a[head] === b[head]) head++;
   let tail = 0;
-  while (tail < max - a && from[from.length - 1 - tail] === to[to.length - 1 - tail]) tail++;
-  return [a, to.length - tail];
+  while (tail < max - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const long = (part: string[]) => part.join("").length;
+  return [long(b.slice(0, head)), to.length - long(b.slice(b.length - tail))];
+}
+
+/** A path's last part. A backslash parts folders only on Windows: elsewhere
+ *  a name can have one. */
+export function lastPart(path: string, windows: boolean): string {
+  return path.split(windows ? /[\\/]/ : "/").filter(Boolean).pop() ?? path;
 }
 
 const two = (n: number) => String(n).padStart(2, "0");

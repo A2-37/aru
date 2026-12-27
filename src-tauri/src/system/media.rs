@@ -64,6 +64,8 @@ pub struct Tracker {
     last: Option<NowPlaying>,
     last_at: Option<std::time::Instant>,
     last_key: String,
+    /// The track on show that hasn't played yet since it came up.
+    unheard: Option<String>,
     art: std::collections::VecDeque<Art>,
     alerted: std::collections::VecDeque<(String, std::time::Instant)>,
     /// The last reading's time, and whether it was this track, playing.
@@ -139,7 +141,10 @@ impl Tracker {
         });
         let np = np.map(|n| self.settle(n, now));
         let key = np.as_ref().map(NowPlaying::track_key).unwrap_or_default();
-        if key != self.last_key {
+        let playing = np.as_ref().is_some_and(|n| n.playing);
+        let first_play = playing && self.unheard.as_deref() == Some(key.as_str());
+        if key != self.last_key || first_play {
+            self.unheard = Some(key.clone()).filter(|k| !playing && !k.is_empty());
             self.last_key = key.clone();
             if let Some(n) = np.as_ref().filter(|n| n.playing) {
                 self.alerted
@@ -170,7 +175,7 @@ impl Tracker {
     /// What is known about a track now goes by its fuller name.
     fn rename(&mut self, old: &str, new: &str) {
         let seen = self.seen.iter_mut().map(|s| &mut s.1);
-        let names = self.art.iter_mut().map(|a| &mut a.key).chain(self.alerted.iter_mut().map(|a| &mut a.0)).chain(seen).chain([&mut self.last_key]);
+        let names = self.art.iter_mut().map(|a| &mut a.key).chain(self.alerted.iter_mut().map(|a| &mut a.0)).chain(seen).chain(&mut self.unheard).chain([&mut self.last_key]);
         names.filter(|n| *n == old).for_each(|n| *n = new.to_string());
     }
 
@@ -367,7 +372,8 @@ mod imp {
 pub fn parse_mac_track(app: &str, out: &str) -> Option<NowPlaying> {
     let f: Vec<String> = out.split('\u{1f}').map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
     let title = f.first().cloned().unwrap_or_default();
-    if title.is_empty() || title == "missing value" {
+    // (The scripts print nothing for what isn't there, so this can be a song's name.)
+    if title.is_empty() {
         return None;
     }
     let text = |i: usize| f.get(i).map(|s| s.to_string()).filter(|s| s != "missing value").unwrap_or_default();
@@ -411,7 +417,13 @@ mod imp {
              if player state is stopped then return \"\"\n\
              set t to current track\n\
              set s to character id 31\n\
-             return (name of t) & s & (artist of t) & s & (album of t) & s & (player state as string) & s & (player position as string) & s & ({dur} as string) & s & ({art})\n\
+             set out to \"\"\n\
+             repeat with x in {{name of t, artist of t, album of t}}\n\
+             set v to contents of x\n\
+             if v is missing value then set v to \"\"\n\
+             set out to out & v & s\n\
+             end repeat\n\
+             return out & (player state as string) & s & (player position as string) & s & ({dur} as string) & s & ({art})\n\
              end tell"
         )
     }
@@ -996,6 +1008,21 @@ mod tests {
         let other = t.step(Some(intro("B", 0.0)), || Some("b".into()), at(2));
         assert_eq!(other.alert.and_then(|n| n.art).as_deref(), Some("b"));
         assert_eq!(t.step(Some(intro("A", 0.0)), || panic!("kept"), at(3)).emit.flatten().and_then(|n| n.art).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_track_that_comes_up_paused_alerts_when_it_plays() {
+        let mut t = Tracker::default();
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let paused = |n: &str| Some(NowPlaying { playing: false, ..track(n, 5.0) });
+        assert!(t.step(paused("One"), || None, t0).alert.is_none());
+        assert!(t.step(Some(track("One", 5.0)), || None, at(1)).alert.is_some());
+        // Pausing and going on isn't a new track, however long it took.
+        assert!(t.step(paused("One"), || None, at(2)).alert.is_none());
+        assert!(t.step(Some(track("One", 5.0)), || None, at(200)).alert.is_none());
+        // A song can really be called this.
+        assert_eq!(parse_mac_track("Spotify", "missing value\u{1f}Band\u{1f}LP\u{1f}playing\u{1f}12\u{1f}180").unwrap().title, "missing value");
     }
 
     #[test]

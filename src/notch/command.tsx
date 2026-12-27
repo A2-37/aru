@@ -623,10 +623,12 @@ export function CommandBar(props: {
       void api
         .launcherIcon(id)
         .then((img) => {
+          // None yet: ask again another time, as an update may bring one.
+          if (!img) return void icons.delete(id);
           icons.set(id, img);
           if (live) setIconTick((t) => t + 1);
         })
-        .catch(() => {});
+        .catch(() => void icons.delete(id));
     }
     return () => {
       live = false;

@@ -87,12 +87,53 @@ fn clutter(name: &str, documents_too: bool) -> bool {
         .any(|w| n.contains(w))
 }
 
-/// Keep one entry per name, the clutter out, sorted by name.
-pub fn tidy(mut apps: Vec<App>) -> Vec<App> {
+/// Every app once, the clutter out, sorted by name.
+pub fn tidy(apps: Vec<App>) -> Vec<App> {
+    tidied(apps, cfg!(windows))
+}
+
+/// `by_name`: Windows' Start menu lists one app under several ids, so there a
+/// name counts once. Elsewhere two of a name are two apps, told apart by where
+/// they come from.
+fn tidied(mut apps: Vec<App>, by_name: bool) -> Vec<App> {
     apps.retain(|a| !a.name.trim().is_empty() && !a.id.is_empty() && !is_clutter(&a.name));
     apps.sort_by_key(|a| a.name.to_lowercase());
-    apps.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    if by_name {
+        apps.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+        return apps;
+    }
+    let mut seen = std::collections::HashSet::new();
+    apps.retain(|a| seen.insert(a.id.clone()));
+    let mut count: HashMap<String, usize> = HashMap::new();
+    apps.iter().for_each(|a| *count.entry(a.name.to_lowercase()).or_default() += 1);
+    for a in apps.iter_mut().filter(|a| count[&a.name.to_lowercase()] > 1) {
+        let plain = std::mem::take(&mut a.name);
+        a.name = format!("{plain} ({})", origin(&a.id));
+        // Its plain name still finds it.
+        a.also.push(plain);
+    }
     apps
+}
+
+/// Where an app comes from, for one that shares its name with another: the
+/// folder of a Mac app, else what installed it, or its file's name.
+fn origin(id: &str) -> String {
+    let path = std::path::Path::new(id);
+    if path.extension().is_some_and(|x| x == "app") {
+        let dir = path.parent().unwrap_or(path);
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|h| !h.as_os_str().is_empty());
+        return match home.and_then(|h| dir.strip_prefix(h).ok().map(|d| d.display().to_string())) {
+            Some(inside) => format!("~/{inside}"),
+            None => dir.display().to_string(),
+        };
+    }
+    if id.contains("/flatpak/") {
+        return "Flatpak".into();
+    }
+    if id.contains("/snapd/") {
+        return "Snap".into();
+    }
+    path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| id.to_string())
 }
 
 // ------------------------------------------------------------------- apps
@@ -117,6 +158,8 @@ pub fn apps() -> Vec<App> {
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     c.apps = apps.clone();
     c.at = Some(Instant::now());
+    // An app that was just updated or installed may have a new icon by now.
+    c.icons.clear();
     apps
 }
 
@@ -698,7 +741,10 @@ mod linux_apps {
     use std::sync::atomic::AtomicBool;
 
     pub fn list_apps() -> Vec<App> {
-        linux::desktop_entries().into_iter().map(|e| App::new(e.name, e.path.to_string_lossy().to_string()).also(e.also)).collect()
+        // (Two files that do the same under one name are one app.)
+        let mut seen = std::collections::HashSet::new();
+        let entries = linux::desktop_entries().into_iter().filter(|e| e.exec.is_none() || seen.insert((e.name.to_lowercase(), e.exec.clone())));
+        entries.map(|e| App::new(e.name, e.path.to_string_lossy().to_string()).also(e.also)).collect()
     }
 
     pub fn icon_png(id: &str, px: i32) -> Option<Vec<u8>> {
@@ -913,15 +959,34 @@ mod tests {
     #[test]
     fn app_list_is_tidy() {
         let a = |n: &str, id: &str| App::new(n.into(), id.into());
-        let got = tidy(vec![
+        let got = tidied(vec![
             a("spotify", "SpotifyAB.Spotify!Spotify"),
             a("Uninstall Foo", "foo-uninstall"),
             a("Calculator", "Microsoft.WindowsCalculator!App"),
             a("Spotify", "dup"),
             a("", "blank"),
             a("Foo Readme", "readme"),
-        ]);
+        ], true);
         let names: Vec<_> = got.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, ["Calculator", "spotify"]);
+    }
+
+    #[test]
+    fn two_apps_of_one_name_can_both_be_opened() {
+        let a = |n: &str, id: &str| App::new(n.into(), id.into());
+        let got = tidied(
+            vec![
+                a("Editor", "/Applications/Second/Editor.app"),
+                a("Editor", "/Applications/First/Editor.app"),
+                a("Editor", "/Applications/First/Editor.app"),
+                a("Firefox", "/usr/share/applications/firefox.desktop"),
+                a("Firefox", "/var/lib/flatpak/exports/share/applications/org.mozilla.firefox.desktop"),
+                a("Mail", "/usr/share/applications/mail.desktop"),
+            ],
+            false,
+        );
+        let names: Vec<_> = got.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["Editor (/Applications/Second)", "Editor (/Applications/First)", "Firefox (firefox)", "Firefox (Flatpak)", "Mail"]);
+        assert_eq!(got[0].also, ["Editor"]);
     }
 }
