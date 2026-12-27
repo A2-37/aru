@@ -1,6 +1,6 @@
-// Added by Aru when you turned on "Approve OpenCode from the notch", and
+// Added by Aru when you turned on "Approve ARU_NAME from the notch", and
 // removed when you turn that off. It tells Aru, on this computer only, when
-// OpenCode asks for permission or has a question, and passes on Allow or Deny.
+// ARU_NAME asks for permission or has a question, and passes on Allow or Deny.
 // When Aru isn't running it does nothing. https://github.com/aryamthecodebreaker/aru
 import { readFileSync } from "node:fs"
 import { connect } from "node:net"
@@ -17,7 +17,7 @@ function tell(event, headers, answer) {
     return () => {}
   }
   const body = Buffer.from(JSON.stringify(event))
-  const head = ["POST /opencode HTTP/1.1", "Host: 127.0.0.1", "Content-Type: application/json", `X-Aru-Token: ${token}`, ...headers, `Content-Length: ${body.length}`, "Connection: close"]
+  const head = ["POST /ARU_APP HTTP/1.1", "Host: 127.0.0.1", "Content-Type: application/json", `X-Aru-Token: ${token}`, ...headers, `Content-Length: ${body.length}`, "Connection: close"]
   const line = connect(PORT, "127.0.0.1", () => line.write(Buffer.concat([Buffer.from(head.join("\r\n") + "\r\n\r\n"), body])))
   let got = ""
   let read = false
@@ -95,7 +95,7 @@ function watch(cwd, headers, reply) {
   }
 }
 
-/** OpenCode 1. */
+/** OpenCode 1, and Kilo. */
 async function first({ client, directory }) {
   const aru = watch(directory, [`X-Aru-Pid: ${process.pid}`], async (request, response) => {
     const done = await client.postSessionIdPermissionsPermissionId({ path: { id: request.sessionID, permissionID: request.id }, body: { response } })
@@ -109,6 +109,9 @@ async function first({ client, directory }) {
       else if (type === "permission.replied") aru.settled(p.sessionID, p.requestID)
       else if (type === "question.asked") aru.question(p.sessionID, p.questions[0]?.question)
       else if (type === "question.replied" || type === "question.rejected") aru.settled(p.sessionID)
+      // Kilo's own: a next step it offers and waits on, such as a review.
+      else if (type === "suggestion.shown" && p.blocking !== false) aru.question(p.sessionID, p.text)
+      else if (type === "suggestion.accepted" || type === "suggestion.dismissed") aru.settled(p.sessionID)
     },
   }
 }

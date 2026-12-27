@@ -827,7 +827,7 @@ await scenario("P04-no-always-allow", "w=notch&fixture=undelivered", async (page
   return "";
 });
 
-// P05: Copilot's request is answered from the notch, OpenCode's question is
+// P05: Copilot's and Kilo's requests are answered from the notch, OpenCode's question is
 // only shown, and each is offered its own connection until it has one.
 await scenario("P05-copilot-and-opencode", "w=notch&fixture=more-agents", async (page) => {
   await openBoard(page, "Agents");
@@ -841,6 +841,13 @@ await scenario("P05-copilot-and-opencode", "w=notch&fixture=more-agents", async 
   await page.getByRole("button", { name: "Connect Copilot" }).click();
   await page.getByText("Works in Copilot sessions you start from now on.").waitFor();
   if (!(await page.getByRole("button", { name: "Connect OpenCode" }).count())) return "OpenCode isn't offered";
+  if (!(await board.getByText(/blog · Kilo/).count())) return "not on the board: Kilo";
+  const kilo = page.getByRole("region", { name: /blog asks for permission/ });
+  if (!/rm -r drafts/.test(await kilo.innerText())) return "doesn't show Kilo's command";
+  await kilo.getByRole("button", { name: "Deny" }).click();
+  await kilo.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Connect Kilo" }).click();
+  await page.getByText("Works in Kilo sessions you start from now on.").waitFor();
   return "";
 });
 

@@ -26,7 +26,7 @@ export function byUrgency(agents: Agent[]): Agent[] {
 }
 
 /** Live sessions of every coding agent Aru knows, styled as a departure
- *  board. Permission requests from Claude Code, Codex, Copilot and OpenCode,
+ *  board. Permission requests from Claude Code, Codex, Copilot, OpenCode and Kilo,
  *  and Claude's questions and plans, can be answered right here. */
 export function AgentsPanel() {
   const { agents, usage, refreshUsage } = useNotch();
@@ -43,10 +43,10 @@ export function AgentsPanel() {
         <div className="agents-empty">
           <Led text="NO AGENTS RUNNING" dot={3} color="var(--ink-3)" fit />
           {usage?.claude_connected ? (
-            <p className="muted">Start Claude Code, Codex, Copilot CLI, OpenCode, Antigravity, T3 Code or ZCode and each session shows up here: what it's doing, when it needs you, and when it's done.</p>
+            <p className="muted">Start Claude Code, Codex, Copilot CLI, OpenCode, Kilo, Antigravity, T3 Code or ZCode and each session shows up here: what it's doing, when it needs you, and when it's done.</p>
           ) : (
             <>
-              <p className="muted">Claude Code, Codex, Copilot CLI, OpenCode, Antigravity, T3 Code and ZCode sessions show up by themselves. Connect Claude Code to answer it from here too: Aru adds a few small hooks to its settings and keeps a backup.</p>
+              <p className="muted">Claude Code, Codex, Copilot CLI, OpenCode, Kilo, Antigravity, T3 Code and ZCode sessions show up by themselves. Connect Claude Code to answer it from here too: Aru adds a few small hooks to its settings and keeps a backup.</p>
               <ConnectClaude onDone={refreshUsage} />
             </>
           )}
@@ -99,6 +99,7 @@ export function AgentsPanel() {
       <CodexHint agents={agents} />
       <LinkHint tool="copilot" agents={agents} />
       <LinkHint tool="opencode" agents={agents} />
+      <LinkHint tool="kilo" agents={agents} />
       {judge}
       <LocalOnly />
     </div>
@@ -439,9 +440,9 @@ export function useCodexApprove() {
 
 /** Agents whose requests come here once Aru has put one file of its own into
  *  their folder. */
-export type LinkedTool = "copilot" | "opencode";
+export type LinkedTool = "copilot" | "opencode" | "kilo";
 
-/** Copilot and OpenCode load that file when a session starts. */
+/** Copilot, OpenCode and Kilo load that file when a session starts. */
 export const linkNote = (tool: LinkedTool) => `Works in ${AGENT_APP[tool]} sessions you start from now on.`;
 
 /** Claude Code's sessions show by themselves; answering them needs its hooks. */
@@ -456,7 +457,7 @@ function ClaudeHint({ agents }: { agents: Agent[] }) {
   );
 }
 
-/** The same offer for Copilot and OpenCode, until it's taken. */
+/** The same offer for Copilot, OpenCode and Kilo, until it's taken. */
 function LinkHint({ tool, agents }: { tool: LinkedTool; agents: Agent[] }) {
   const link = useLinkApprove(tool);
   // Say once that open sessions need a restart, then leave the board alone.
@@ -483,7 +484,7 @@ function LinkHint({ tool, agents }: { tool: LinkedTool; agents: Agent[] }) {
   );
 }
 
-/** "Approve ... from the notch" for Copilot or OpenCode, for Settings and
+/** "Approve ... from the notch" for Copilot, OpenCode or Kilo, for Settings and
  *  the board. */
 export function useLinkApprove(tool: LinkedTool) {
   const { s } = useSettings();

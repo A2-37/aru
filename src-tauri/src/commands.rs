@@ -877,16 +877,16 @@ pub fn codex_disconnect(app: AppHandle, state: State<AppState>) -> R<()> {
     usage::disconnect_codex()
 }
 
-/// Copilot and OpenCode: the agents whose link is one file of Aru's own.
+/// Copilot, OpenCode and Kilo: the agents whose link is one file of Aru's own.
 fn agent_link(app: &AppHandle, tool: &str) -> R<()> {
     match tool {
         crate::copilot::ID => crate::copilot::connect(&exe_path()?),
-        crate::opencode::ID => crate::opencode::connect(&app.state::<AppState>().data_dir),
+        crate::opencode::ID | crate::opencode::KILO => crate::opencode::connect(tool, &app.state::<AppState>().data_dir),
         _ => Err("Aru can't answer that agent.".into()),
     }
 }
 
-/// Turn "approve from the notch" on for Copilot or OpenCode.
+/// Turn "approve from the notch" on for Copilot, OpenCode or Kilo.
 #[tauri::command]
 pub fn agent_connect(app: AppHandle, state: State<AppState>, tool: String) -> R<()> {
     agent_link(&app, &tool)?;
@@ -898,7 +898,7 @@ pub fn agent_disconnect(app: AppHandle, state: State<AppState>, tool: String) ->
     set_agent_setting(&app, &state, &crate::agents::approve_key(&tool), "0")?;
     match tool.as_str() {
         crate::copilot::ID => crate::copilot::disconnect(),
-        crate::opencode::ID => crate::opencode::disconnect(),
+        crate::opencode::ID | crate::opencode::KILO => crate::opencode::disconnect(&tool),
         _ => Ok(()),
     }
 }
@@ -908,7 +908,7 @@ pub fn refresh_agent_links(app: &AppHandle) {
     if cfg!(debug_assertions) {
         return;
     }
-    for tool in [crate::copilot::ID, crate::opencode::ID] {
+    for tool in [crate::copilot::ID, crate::opencode::ID, crate::opencode::KILO] {
         if crate::agents::approve_on_for(app, tool) {
             if let Err(e) = agent_link(app, tool) {
                 crate::life::log(&format!("{tool} link not updated: {e}"));

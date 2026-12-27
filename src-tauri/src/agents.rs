@@ -21,9 +21,9 @@
 //! - Codex sessions are read from `~/.codex/sessions` (no hooks needed). With
 //!   "Approve Codex from the notch" on, Codex's own hooks bring its permission
 //!   requests here too. Codex shows its prompt only after the hook is done.
-//! - Copilot CLI (`copilot`) and OpenCode (`opencode`) are read from their own
-//!   files. With "Approve from the notch" on for them, a hook of Copilot's and
-//!   a small OpenCode plugin bring their permission requests here too.
+//! - Copilot CLI (`copilot`), OpenCode and Kilo (`opencode`) are read from their
+//!   own files. With "Approve from the notch" on for them, a hook of Copilot's and
+//!   a small plugin in the other two bring their permission requests here too.
 //! - Antigravity, T3 Code and ZCode are read from their own databases
 //!   (`agent_apps`). The notch shows them but can't answer their requests.
 //!
@@ -153,8 +153,8 @@ pub struct Transcript {
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Agent {
     pub id: String,
-    /// "claude", "codex", "copilot", "opencode", "antigravity", "t3code" or
-    /// "zcode".
+    /// "claude", "codex", "copilot", "opencode", "kilo", "antigravity",
+    /// "t3code" or "zcode".
     pub tool: String,
     pub project: String,
     pub cwd: String,
@@ -270,10 +270,11 @@ struct Hub {
     /// Codex sessions as its hooks report them; `codex` is what its logs say.
     codex_hooked: Mutex<HashMap<String, Agent>>,
     codex: Mutex<Vec<Agent>>,
-    /// The same for Copilot and OpenCode; `apps` is what their files say.
+    /// The same for Copilot, OpenCode and Kilo; `apps` is what their files say.
     copilot_hooked: Mutex<HashMap<String, Agent>>,
     opencode_hooked: Mutex<HashMap<String, Agent>>,
-    /// Copilot, OpenCode, Antigravity, T3 Code and ZCode.
+    kilo_hooked: Mutex<HashMap<String, Agent>>,
+    /// Copilot, OpenCode, Kilo, Antigravity, T3 Code and ZCode.
     apps: Mutex<Vec<Agent>>,
     waiting: Mutex<HashMap<u64, Waiting>>,
     next: AtomicU64,
@@ -719,7 +720,7 @@ pub fn list() -> Vec<Agent> {
     };
     out.extend(merge_hooked(logs, hooked(Who::Codex), at));
     let mut apps = lock(&h.apps).clone();
-    for who in [Who::Copilot, Who::OpenCode] {
+    for who in [Who::Copilot, Who::OpenCode, Who::Kilo] {
         let (own, rest) = apps.into_iter().partition(|a| a.tool == who.id());
         apps = rest;
         out.extend(merge_hooked(own, hooked(who), at));
@@ -839,10 +840,11 @@ enum Who {
     Codex,
     Copilot,
     OpenCode,
+    Kilo,
 }
 
 impl Who {
-    const ALL: [Who; 4] = [Who::Claude, Who::Codex, Who::Copilot, Who::OpenCode];
+    const ALL: [Who; 5] = [Who::Claude, Who::Codex, Who::Copilot, Who::OpenCode, Who::Kilo];
 
     /// `Agent::tool`, and the path its hook posts to.
     fn id(self) -> &'static str {
@@ -851,7 +853,12 @@ impl Who {
             Who::Codex => "codex",
             Who::Copilot => crate::copilot::ID,
             Who::OpenCode => crate::opencode::ID,
+            Who::Kilo => crate::opencode::KILO,
         }
+    }
+    /// Speaks through Aru's plugin, which runs inside the agent itself.
+    fn plugged(self) -> bool {
+        matches!(self, Who::OpenCode | Who::Kilo)
     }
     fn name(self) -> &'static str {
         crate::agent_apps::name(self.id())
@@ -860,14 +867,14 @@ impl Who {
     /// a hook that hangs up means the request was answered there. The others
     /// ask only once the hook is done.
     fn asks_too(self) -> bool {
-        matches!(self, Who::Claude | Who::OpenCode)
+        self == Who::Claude || self.plugged()
     }
     /// Allow or Deny, in the words its hook reads.
     fn decision(self, allow: bool) -> String {
         match self {
             Who::Claude | Who::Codex => decision_json(allow),
             Who::Copilot => crate::copilot::answer(allow),
-            Who::OpenCode => crate::opencode::answer(allow),
+            Who::OpenCode | Who::Kilo => crate::opencode::answer(allow),
         }
     }
     fn map(self) -> &'static Mutex<HashMap<String, Agent>> {
@@ -876,6 +883,7 @@ impl Who {
             Who::Codex => &hub().codex_hooked,
             Who::Copilot => &hub().copilot_hooked,
             Who::OpenCode => &hub().opencode_hooked,
+            Who::Kilo => &hub().kilo_hooked,
         }
     }
     // What the notch says when an answer can't reach the agent.
@@ -1014,7 +1022,7 @@ pub fn approve_key(tool: &str) -> String {
     format!("agents.{tool}")
 }
 
-/// Whether that one is on: "codex", "copilot" or "opencode".
+/// Whether that one is on: "codex", "copilot", "opencode" or "kilo".
 pub fn approve_on_for(app: &AppHandle, tool: &str) -> bool {
     setting(app, &approve_key(tool)).as_deref() == Some("1")
 }
@@ -1297,7 +1305,7 @@ fn permission(app: &AppHandle, who: Who, ev: &Value, entry: &str, from: Option<H
 
     // Claude Code stops the hook when its own prompt is dismissed (and a
     // question or plan when it's answered there), so "gone" means it's
-    // settled, not that it went wrong. OpenCode's plugin does the same.
+    // settled, not that it went wrong. The plugin in OpenCode and Kilo does the same.
     let answered_there = matches!(end, End::Gone) && who.asks_too();
     let (delivered, why) = match end {
         End::Answer(answer, done) => {
@@ -1541,21 +1549,20 @@ fn handle(app: &AppHandle, mut stream: TcpStream, token: &str, unproved: Unprove
     }
     // A plugin stays loaded in the sessions that were open when it was
     // switched off.
-    if who == Who::OpenCode && !approve_on_for(app, who.id()) {
+    if who.plugged() && !approve_on_for(app, who.id()) {
         respond(&mut stream, "200 OK", "");
         return;
     }
     let ev = match who {
         Who::Copilot => crate::copilot::request(&ev),
-        Who::OpenCode if ev["hook_event_name"] == "PermissionRequest" => crate::opencode::request(&ev),
+        _ if who.plugged() && ev["hook_event_name"] == "PermissionRequest" => crate::opencode::request(&ev),
         _ => ev,
     };
     let name = ev.get("hook_event_name").and_then(Value::as_str).unwrap_or("");
     let entry = headers.get("x-aru-entry").map(String::as_str).unwrap_or("");
     // Looked up while the hook is still running and waiting for the answer.
     let from = wants_place(name).then(|| headers.get("x-aru-pid").and_then(|p| p.parse().ok())).flatten().and_then(|pid| match who {
-        // A plugin runs inside the agent itself.
-        Who::OpenCode => terminal::running(pid),
+        _ if who.plugged() => terminal::running(pid),
         _ => terminal::host_of(pid),
     });
     if name == "PermissionRequest" {
@@ -1669,9 +1676,9 @@ pub fn start(app: &AppHandle) {
             .name("aru-agents-poll".into())
             .spawn(move || loop {
                 crate::life::guarded(|| {
-                    // Claude Code and the OpenCode sessions that asked
+                    // Claude Code, and the OpenCode and Kilo sessions that asked
                     // something: gone when their process is.
-                    let caught = catch_up(&hub().claude, &mut read, now()) | catch_up(&hub().opencode_hooked, &mut HashMap::new(), now());
+                    let caught = catch_up(&hub().claude, &mut read, now()) | catch_up(&hub().opencode_hooked, &mut HashMap::new(), now()) | catch_up(&hub().kilo_hooked, &mut HashMap::new(), now());
                     // Switched off in Settings: don't read its logs at all.
                     let fresh = if crate::features::on(&app, crate::features::CODEX) { crate::usage::codex_live(now()) } else { Vec::new() };
                     let apps = crate::agent_apps::live(now(), |tool| crate::features::on(&app, &crate::features::agent(tool)));

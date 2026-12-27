@@ -1,4 +1,6 @@
-//! OpenCode on the notch, versions 1 and 2.
+//! OpenCode on the notch, versions 1 and 2, and Kilo Code, which is built
+//! from version 1 and differs in its name: `app` is `ID` or `KILO` below, and
+//! names the folders, the database and the program.
 //!
 //! - **Sessions** are read from `~/.local/share/opencode/opencode.db`, the
 //!   same place on every system. Version 1 keeps them in `session`,
@@ -9,30 +11,35 @@
 //!   user turns it on (opencode.ai/docs/plugins). OpenCode shows its own
 //!   prompt at the same time, and whichever is answered first counts.
 //!
-//! Checked against OpenCode 1.2.0, 1.19.6 and 2.6.7.
+//! Kilo's editor extensions run the same program with the same files, so
+//! their sessions show too.
+//!
+//! Checked against OpenCode 1.2.0, 1.19.6 and 2.6.7, and Kilo 7.11.3.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-use crate::agent_apps::{agent, cached, prompt, Cache, STALE};
+use crate::agent_apps::{agent, cached, name, prompt, Cache, STALE};
 use crate::agents::{first_line, Agent};
 
 pub const ID: &str = "opencode";
+pub const KILO: &str = "kilo";
 
-/// OpenCode's folder in `var`, or in `usual` when that isn't set.
-fn folder(var: &str, usual: PathBuf) -> PathBuf {
-    std::env::var_os(var).filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or(usual).join("opencode")
+/// The app's folder in `var`, or in `usual` when that isn't set.
+fn folder(app: &str, var: &str, usual: PathBuf) -> PathBuf {
+    std::env::var_os(var).filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or(usual).join(app)
 }
 
-fn data_dir(home: &Path) -> PathBuf {
-    folder("XDG_DATA_HOME", home.join(".local").join("share"))
+fn data_dir(app: &str, home: &Path) -> PathBuf {
+    folder(app, "XDG_DATA_HOME", home.join(".local").join("share"))
 }
 
-fn config_dir(home: &Path) -> PathBuf {
-    folder("XDG_CONFIG_HOME", home.join(".config"))
+fn config_dir(app: &str, home: &Path) -> PathBuf {
+    folder(app, "XDG_CONFIG_HOME", home.join(".config"))
 }
 
 // ------------------------------------------------------------------ sessions
@@ -94,7 +101,7 @@ const V1_ASKED: &str = "SELECT id, time_created FROM message WHERE session_id = 
 const V1_PROMPT: &str = "SELECT json_extract(data, '$.text') FROM part WHERE message_id = ?1 AND json_extract(data, '$.type') = 'text' AND NOT coalesce(json_extract(data, '$.synthetic'), 0) ORDER BY id LIMIT 1";
 const V1_REFUSED: &str = "SELECT EXISTS (SELECT 1 FROM part WHERE message_id = ?1 AND (json_extract(data, '$.state.error') LIKE 'The user rejected permission%tool call.' OR json_extract(data, '$.state.error') LIKE 'The user dismissed this question%'))";
 
-fn v1(conn: &Connection, from: i64) -> rusqlite::Result<Vec<Agent>> {
+fn v1(app: &str, conn: &Connection, from: i64) -> rusqlite::Result<Vec<Agent>> {
     let mut sessions = conn.prepare(V1_SESSIONS)?;
     let sessions: Vec<(String, String)> = sessions.query_map([from * 1000], |r| Ok((r.get(0)?, r.get(1)?)))?.flatten().collect();
     let mut out = Vec::new();
@@ -104,7 +111,7 @@ fn v1(conn: &Connection, from: i64) -> rusqlite::Result<Vec<Agent>> {
         let refused = conn.query_row(V1_REFUSED, [&newest_id], |r| r.get(0))?;
         let text: Option<String> = conn.query_row(V1_PROMPT, [&asked_id], |r| r.get(0)).optional()?.flatten();
         let (state, note, since) = v1_state(&serde_json::from_str(&data).unwrap_or_default(), asked, refused);
-        out.push(agent(ID, id, dir, state, text.as_deref().and_then(typed), note, (asked, since)));
+        out.push(agent(app, id, dir, state, text.as_deref().and_then(typed), note, (asked, since)));
     }
     Ok(out)
 }
@@ -117,7 +124,7 @@ WHERE s.parent_id IS NULL AND s.time_archived IS NULL AND s.time_updated >= ?1
 ORDER BY s.time_updated DESC LIMIT 20";
 const V2_ASKED: &str = "SELECT time_created, json_extract(data, '$.text') FROM session_message WHERE session_id = ?1 AND type = 'user' ORDER BY seq DESC LIMIT 1";
 
-fn v2(conn: &Connection, from: i64) -> rusqlite::Result<Vec<Agent>> {
+fn v2(app: &str, conn: &Connection, from: i64) -> rusqlite::Result<Vec<Agent>> {
     type Row = (String, String, Option<i64>, Option<String>, Option<i64>);
     let mut sessions = conn.prepare(V2_SESSIONS)?;
     let sessions: Vec<Row> = sessions.query_map([from * 1000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.flatten().collect();
@@ -125,42 +132,43 @@ fn v2(conn: &Connection, from: i64) -> rusqlite::Result<Vec<Agent>> {
     for (id, dir, idle, outcome, latest) in sessions {
         let Some((asked, text)) = conn.query_row(V2_ASKED, [&id], |r| Ok((r.get::<_, i64>(0)? / 1000, r.get::<_, Option<String>>(1)?))).optional()? else { continue };
         let (state, note, since) = v2_state(idle, outcome.as_deref(), latest.unwrap_or(0), asked);
-        out.push(agent(ID, id, dir, state, text.as_deref().and_then(typed), note, (asked, since)));
+        out.push(agent(app, id, dir, state, text.as_deref().and_then(typed), note, (asked, since)));
     }
     Ok(out)
 }
 
 /// Both versions use the same file; after moving to version 2 the old tables
 /// can still be there. Tables that aren't there read as no sessions.
-fn read(conn: &Connection, from: i64) -> Vec<Agent> {
-    let mut out = v2(conn, from).unwrap_or_default();
-    let old = v1(conn, from).unwrap_or_default();
+fn read(app: &str, conn: &Connection, from: i64) -> Vec<Agent> {
+    let mut out = v2(app, conn, from).unwrap_or_default();
+    let old = v1(app, conn, from).unwrap_or_default();
     out.extend(old.into_iter().filter(|o| !out.iter().any(|n| n.id == o.id)).collect::<Vec<_>>());
     out
 }
 
 static SEEN: Cache = Mutex::new(None);
 
-/// When the oldest OpenCode still running started. Looked up at most twice a
+/// When the oldest `app` still running started. Looked up at most twice a
 /// minute, or as soon as one has written something (at `wrote`) since.
-fn running(wrote: i64, at: i64) -> Option<i64> {
-    static LAST: Mutex<(i64, Option<i64>)> = Mutex::new((0, None));
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+fn running(app: &'static str, wrote: i64, at: i64) -> Option<i64> {
+    static LAST: Mutex<Option<HashMap<&str, (i64, Option<i64>)>>> = Mutex::new(None);
+    let mut all = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let last = all.get_or_insert_with(HashMap::new).entry(app).or_default();
     if at - last.0 >= 30 || wrote >= last.0 {
-        *last = (at, crate::terminal::running_since(ID));
+        *last = (at, crate::terminal::running_since(app));
     }
     last.1
 }
 
-/// Live OpenCode sessions.
-pub fn live(home: &Path, at: i64) -> Vec<Agent> {
-    live_in(&data_dir(home), at, running)
+/// Live sessions of `app`.
+pub fn live(app: &'static str, home: &Path, at: i64) -> Vec<Agent> {
+    live_in(app, &data_dir(app, home), at, |wrote, at| running(app, wrote, at))
 }
 
-fn live_in(data: &Path, at: i64, running: impl Fn(i64, i64) -> Option<i64>) -> Vec<Agent> {
-    let mut out = cached(&SEEN, &data.join("opencode.db"), at, |c| read(c, at - STALE));
+fn live_in(app: &str, data: &Path, at: i64, running: impl Fn(i64, i64) -> Option<i64>) -> Vec<Agent> {
+    let mut out = cached(&SEEN, &data.join(format!("{app}.db")), at, |c| read(app, c, at - STALE));
     // One that was killed in the middle of a turn never says so. It last
-    // wrote before any OpenCode that runs now had started.
+    // wrote before any that runs now had started.
     if let Some(wrote) = out.iter().filter(|a| a.state == "working").map(|a| a.updated).max() {
         let since = running(wrote, at);
         out.retain(|a| a.state != "working" || since.is_some_and(|s| a.updated >= s));
@@ -212,27 +220,29 @@ pub fn answer(allow: bool) -> String {
 }
 
 /// The plugin, with where to find Aru filled in.
-fn plugin(token_file: &Path) -> String {
+fn plugin(app: &str, token_file: &Path) -> String {
     include_str!("opencode_plugin.js")
         .replace("\"ARU_TOKEN_FILE\"", &json!(token_file.to_string_lossy()).to_string())
+        .replace("ARU_APP", app)
+        .replace("ARU_NAME", name(app))
         .replace("\"ARU_PORT\"", &crate::agents::PORT.to_string())
 }
 
-fn plugin_path(home: &Path) -> PathBuf {
-    config_dir(home).join("plugins").join("aru.js")
+fn plugin_path(app: &str, home: &Path) -> PathBuf {
+    config_dir(app, home).join("plugins").join("aru.js")
 }
 
-/// Put Aru's plugin into OpenCode's plugin folder.
-pub fn connect(aru_data: &Path) -> Result<(), String> {
+/// Put Aru's plugin into the app's plugin folder.
+pub fn connect(app: &str, aru_data: &Path) -> Result<(), String> {
     let home = crate::antigravity::home().ok_or("home folder not found")?;
-    if !config_dir(&home).is_dir() && !data_dir(&home).is_dir() {
-        return Err("OpenCode isn't set up on this computer yet. Install it, run it once, then try again.".into());
+    if !config_dir(app, &home).is_dir() && !data_dir(app, &home).is_dir() {
+        return Err(format!("{} isn't set up on this computer yet. Install it, run it once, then try again.", name(app)));
     }
-    crate::agent_apps::put_file(&plugin_path(&home), &plugin(&crate::agents::token_file(aru_data)))
+    crate::agent_apps::put_file(&plugin_path(app, &home), &plugin(app, &crate::agents::token_file(aru_data)))
 }
 
-pub fn disconnect() -> Result<(), String> {
-    crate::agent_apps::remove_file(&plugin_path(&crate::antigravity::home().ok_or("home folder not found")?))
+pub fn disconnect(app: &str) -> Result<(), String> {
+    crate::agent_apps::remove_file(&plugin_path(app, &crate::antigravity::home().ok_or("home folder not found")?))
 }
 
 #[cfg(test)]
@@ -287,13 +297,18 @@ mod tests {
         ))
         .unwrap();
         drop(c);
-        let mut live = live_in(&dir, t / 1000, |_, _| Some(t / 1000 - 60));
+        let mut live = live_in(ID, &dir, t / 1000, |_, _| Some(t / 1000 - 60));
         live.sort_by(|a, b| a.id.cmp(&b.id));
         let got: Vec<_> = live.iter().map(|a| (a.id.as_str(), a.state.as_str(), a.project.as_str(), a.prompt.as_deref())).collect();
         assert_eq!(got, [("one", "done", "shop", Some("fix the login page")), ("three", "done", "api", Some("speed it up")), ("two", "working", "site", Some("add a footer"))]);
-        let working = |since: Option<i64>| live_in(&dir, t / 1000, |_, _| since).iter().any(|a| a.state == "working");
+        let working = |since: Option<i64>| live_in(ID, &dir, t / 1000, |_, _| since).iter().any(|a| a.state == "working");
         assert!(!working(None), "OpenCode isn't running any more");
         assert!(!working(Some(t / 1000 + 5)), "the one that runs now started later");
+        // Kilo keeps the same tables under its own name.
+        assert!(live_in(KILO, &dir, t / 1000, |_, _| Some(0)).is_empty(), "OpenCode's sessions aren't Kilo's");
+        std::fs::rename(dir.join("opencode.db"), dir.join("kilo.db")).unwrap();
+        let kilo = live_in(KILO, &dir, t / 1000, |_, _| Some(0));
+        assert!(kilo.len() == 3 && kilo.iter().all(|a| a.tool == KILO));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -320,8 +335,10 @@ mod tests {
 
     #[test]
     fn the_plugin_knows_where_aru_is() {
-        let js = plugin(Path::new("C:\\Users\\me\\AppData\\Roaming\\dev.aru.app\\agents.token"));
+        let js = plugin(ID, Path::new("C:\\Users\\me\\AppData\\Roaming\\dev.aru.app\\agents.token"));
         assert!(js.contains(r#""C:\\Users\\me\\AppData\\Roaming\\dev.aru.app\\agents.token""#));
-        assert!(js.contains("= 47615") && !js.contains("ARU_"));
+        assert!(js.contains("= 47615") && js.contains("POST /opencode ") && !js.contains("ARU_"));
+        let js = plugin(KILO, Path::new("/data/agents.token"));
+        assert!(js.contains("\"Approve Kilo from the notch\"") && js.contains("POST /kilo ") && !js.contains("ARU_"));
     }
 }

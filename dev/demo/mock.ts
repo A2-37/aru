@@ -770,13 +770,15 @@ if (fixture === "questions") {
   Object.assign(AGENTS.find((x) => x.id === "a3"), { state: "waiting", note: "Allow Bash?", ask: { ...base, id: 13, tool: "Bash", detail: "npm publish --dry-run", full: "npm publish --dry-run", kind: "tool" } });
 }
 if (fixture === "more-agents") {
-  // P05: Copilot wants to change a file, OpenCode asks something it can only
+  // P05: Copilot wants to change a file, Kilo to run a command, OpenCode asks something it can only
   // be told in its own window.
   AGENTS.splice(0, AGENTS.length,
     { id: "c1", tool: "copilot", project: "shop", cwd: "C:/code/shop", state: "waiting", prompt: "Fix the login page", note: "Allow Edit?", started: S - 90, since: S - 6, updated: S - 6, place: "window",
       ask: { id: 21, tool: "Edit", detail: "C:/code/shop/login.ts", full: "C:/code/shop/login.ts\n\n@@ -12,3 +12,3 @@\n   const user = await find(email)\n-  if (user) return\n+  if (!user) return null\n   return session(user)", at: S - 6, until: S + 600, can_answer: true, kind: "tool", questions: [] } },
     { id: "ses_1", tool: "opencode", project: "site", cwd: "C:/code/site", state: "waiting", prompt: "Add a footer", note: "Which links should it have?", started: S - 200, since: S - 20, updated: S - 20, ask: null, place: "window" },
     { id: "ses_2", tool: "opencode", project: "api", cwd: "C:/code/api", state: "working", prompt: "Speed up the tests", note: null, started: S - 40, since: S - 40, updated: S - 2, ask: null },
+    { id: "ses_3", tool: "kilo", project: "blog", cwd: "C:/code/blog", state: "waiting", prompt: "Clean up the drafts", note: "Allow Bash?", started: S - 70, since: S - 4, updated: S - 4, place: "window",
+      ask: { id: 22, tool: "Bash", detail: "rm -r drafts", full: "rm -r drafts", at: S - 4, until: S + 700, can_answer: true, kind: "tool", questions: [] } },
     { id: "c2", tool: "copilot", project: "docs", cwd: "C:/code/docs", state: "done", prompt: "Check the links", note: null, started: S - 700, since: S - 300, updated: S - 300, ask: null, place: "window" },
   );
 }

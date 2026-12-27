@@ -1,6 +1,6 @@
 name: Agents smoke
 
-# Real Codex and Copilot CLI calling Aru's hook, and "Show terminal" with real
+# Real Codex, Copilot CLI and Kilo calling Aru's hook or plugin, and "Show terminal" with real
 # terminals. Run it by hand after changing agents.rs or terminal.rs, and when
 # Codex, Copilot or Windows Terminal change how they start things.
 on:
@@ -11,6 +11,7 @@ on:
       - scripts/agents-smoke/**
       - src-tauri/src/terminal.rs
       - src-tauri/src/copilot.rs
+      - src-tauri/src/opencode_plugin.js
 
 permissions:
   contents: read
@@ -183,3 +184,21 @@ jobs:
           export ARU_SMOKE_EXE="$PWD/src-tauri/target/debug/aru" ARU_SMOKE_OUT=/tmp/copilot.json
           cargo test --locked --lib --manifest-path src-tauri/Cargo.toml prints_copilot_hook -- --ignored
           for a in allow deny; do node scripts/agents-smoke/copilot.mjs /tmp/copilot.json /tmp/copilot-lab $a; done
+
+  # Needs no build of Aru: only its plugin.
+  kilo:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install -g @kilocode/cli
+      - name: Kilo asks, Aru answers
+        shell: bash
+        run: for a in allow deny; do node scripts/agents-smoke/kilo.mjs "$RUNNER_TEMP/kilo-lab" $a; done
