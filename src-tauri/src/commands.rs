@@ -1357,7 +1357,7 @@ fn save_vault_roots(state: &AppState, roots: &[String]) -> R<()> {
 
 /// One of the saved vaults, by its path. The UI can't open an arbitrary folder.
 fn vault_root(state: &AppState, root: &str) -> R<PathBuf> {
-    if !vault_roots(state).iter().any(|r| r.eq_ignore_ascii_case(root)) {
+    if !vault_roots(state).iter().any(|r| vault::same_root(r, root)) {
         return Err("That vault isn't in Aru's list. Add it first.".into());
     }
     let p = PathBuf::from(root);
@@ -1380,7 +1380,7 @@ pub fn vault_add(state: State<AppState>, path: String) -> R<()> {
         return Err("That folder does not exist.".into());
     }
     let mut roots = vault_roots(&state);
-    if !roots.iter().any(|r| r.eq_ignore_ascii_case(&path)) {
+    if !roots.iter().any(|r| vault::same_root(r, &path)) {
         roots.push(path);
     }
     save_vault_roots(&state, &roots)
@@ -1389,7 +1389,7 @@ pub fn vault_add(state: State<AppState>, path: String) -> R<()> {
 /// Forget a vault. Its files are not touched.
 #[tauri::command(async)]
 pub fn vault_remove(state: State<AppState>, path: String) -> R<()> {
-    let roots: Vec<String> = vault_roots(&state).into_iter().filter(|r| !r.eq_ignore_ascii_case(&path)).collect();
+    let roots: Vec<String> = vault_roots(&state).into_iter().filter(|r| !vault::same_root(r, &path)).collect();
     save_vault_roots(&state, &roots)
 }
 
@@ -1543,8 +1543,8 @@ pub async fn downloads_list(days: u64) -> R<Vec<controls::Download>> {
 }
 
 #[tauri::command]
-pub fn show_in_folder(path: String) -> R<()> {
-    controls::show_in_folder(&path)
+pub async fn show_in_folder(path: String) -> R<()> {
+    blocking(move || controls::show_in_folder(&path)).await?
 }
 
 #[tauri::command]

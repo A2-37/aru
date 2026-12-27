@@ -6,7 +6,7 @@
 //! One thread listens; asking costs nothing.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::ObjectId;
@@ -41,6 +41,18 @@ struct Heard {
     windows: HashMap<ObjectId, Window>,
     /// The top left corner of each screen.
     outputs: HashMap<ObjectId, (i32, i32)>,
+    /// The desktop's own number for each screen: it says it went by that.
+    numbers: HashMap<u32, ObjectId>,
+}
+
+impl Heard {
+    /// A screen was unplugged.
+    fn gone(&mut self, number: u32) -> Option<ObjectId> {
+        let id = self.numbers.remove(&number)?;
+        self.outputs.remove(&id);
+        self.windows.values_mut().for_each(|w| w.outputs.retain(|o| *o != id));
+        Some(id)
+    }
 }
 
 static HEARD: Mutex<Option<Heard>> = Mutex::new(None);
@@ -107,22 +119,32 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Listener {
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Listener {
-    fn event(_: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &GlobalListContents, _: &Connection, handle: &QueueHandle<Self>) {
-        // A screen plugged in later.
-        if let wl_registry::Event::Global { name, interface, .. } = event {
-            if interface == WlOutput::interface().name {
-                registry.bind::<WlOutput, _, _>(name, 1, handle, ());
+    fn event(me: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &GlobalListContents, _: &Connection, handle: &QueueHandle<Self>) {
+        match event {
+            // A screen plugged in later.
+            wl_registry::Event::Global { name, interface, .. } if interface == WlOutput::interface().name => follow_screen(registry, name, handle),
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(id) = heard(|h| h.gone(name)) {
+                    me.pending.values_mut().for_each(|w| w.outputs.retain(|o| *o != id));
+                }
             }
+            _ => {}
         }
     }
+}
+
+fn follow_screen(registry: &WlRegistry, number: u32, handle: &QueueHandle<Listener>) {
+    let output = registry.bind::<WlOutput, _, _>(number, 1, handle, ());
+    heard(|h| h.numbers.insert(number, output.id()));
 }
 
 delegate_noop!(Listener: ignore WlSeat);
 delegate_noop!(Listener: ExtIdleNotifierV1);
 
-fn connect() -> Option<(EventQueue<Listener>, Listener)> {
-    let conn = Connection::connect_to_env().ok()?;
-    let (globals, mut queue) = registry_queue_init::<Listener>(&conn).ok()?;
+/// Err: this desktop tells nothing, so asking again is no use. None: it
+/// doesn't answer (yet).
+fn connect() -> Result<Option<(EventQueue<Listener>, Listener)>, ()> {
+    let Some((globals, mut queue)) = Connection::connect_to_env().ok().and_then(|c| registry_queue_init::<Listener>(&c).ok()) else { return Ok(None) };
     let handle = queue.handle();
     let seat = globals.bind::<WlSeat, _, _>(&handle, 1..=1, ()).ok();
     let notifier = globals.bind::<ExtIdleNotifierV1, _, _>(&handle, 1..=1, ()).ok();
@@ -135,33 +157,76 @@ fn connect() -> Option<(EventQueue<Listener>, Listener)> {
     };
     let windows = globals.bind::<ZwlrForeignToplevelManagerV1, _, _>(&handle, 1..=3, ()).is_ok();
     if !tells_idle && !windows {
-        return None;
+        return Err(());
     }
     for g in globals.contents().clone_list() {
         if g.interface == WlOutput::interface().name {
-            globals.registry().bind::<WlOutput, _, _>(g.name, 1, &handle, ());
+            follow_screen(globals.registry(), g.name, &handle);
         }
     }
     heard(|h| h.tells_idle = tells_idle);
     let mut listener = Listener::default();
     // Once for the windows there are, once more for what they are.
     for _ in 0..2 {
-        queue.roundtrip(&mut listener).ok()?;
+        if queue.roundtrip(&mut listener).is_err() {
+            forget();
+            return Ok(None);
+        }
     }
-    Some((queue, listener))
+    Ok(Some((queue, listener)))
 }
 
-/// Start listening, once.
+/// The desktop is gone, and what it told with it.
+fn forget() {
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Whether somebody is listening, and when to try if not.
+#[derive(Default)]
+struct Link {
+    busy: bool,
+    tries: u32,
+    next: Option<Instant>,
+}
+
+impl Link {
+    /// Time to connect? Whoever is told so has to say how it `went`.
+    fn turn(&mut self, now: Instant) -> bool {
+        let due = !self.busy && self.next.is_none_or(|t| now >= t);
+        self.busy |= due;
+        due
+    }
+
+    /// It didn't work, or it ended: again after a while, longer each time.
+    fn ended(&mut self, now: Instant) {
+        self.busy = false;
+        self.tries += 1;
+        self.next = Some(now + Duration::from_secs(5) * 2u32.pow(self.tries.min(7)));
+    }
+}
+
+/// Start listening, unless somebody is.
 fn listen() {
-    static ONCE: OnceLock<()> = OnceLock::new();
-    ONCE.get_or_init(|| {
-        let Some((mut queue, mut listener)) = connect() else { return };
-        let _ = std::thread::Builder::new().name("aru-wayland".into()).spawn(move || {
-            while queue.blocking_dispatch(&mut listener).is_ok() {}
-            // The desktop is gone, and what it told with it.
-            *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        });
+    static LINK: Mutex<Link> = Mutex::new(Link { busy: false, tries: 0, next: None });
+    let link = || LINK.lock().unwrap_or_else(|e| e.into_inner());
+    if !link().turn(Instant::now()) {
+        return;
+    }
+    let (mut queue, mut listener) = match connect() {
+        Ok(Some(c)) => c,
+        Ok(None) => return link().ended(Instant::now()),
+        // It stays "busy", so nobody asks again.
+        Err(()) => return,
+    };
+    link().tries = 0;
+    let started = std::thread::Builder::new().name("aru-wayland".into()).spawn(move || {
+        while queue.blocking_dispatch(&mut listener).is_ok() {}
+        forget();
+        link().ended(Instant::now());
     });
+    if started.is_err() {
+        link().ended(Instant::now());
+    }
 }
 
 /// Seconds since the last touch, or None where the desktop doesn't tell.
@@ -197,6 +262,28 @@ fn fullscreen<'a>(windows: impl IntoIterator<Item = &'a Window>, outputs: &HashM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unplugged_screen_is_forgotten() {
+        // (The library makes no other id without a desktop.)
+        let screen = ObjectId::null();
+        let mut h = Heard::default();
+        h.numbers.insert(7, screen.clone());
+        h.outputs.insert(screen.clone(), (1920, 0));
+        h.windows.insert(screen.clone(), Window { outputs: vec![screen], ..Default::default() });
+        assert!(h.gone(8).is_none() && h.outputs.len() == 1);
+        assert!(h.gone(7).is_some() && h.outputs.is_empty() && h.windows.values().all(|w| w.outputs.is_empty()));
+    }
+
+    #[test]
+    fn a_desktop_that_doesnt_answer_is_asked_again() {
+        let (mut l, t) = (Link::default(), Instant::now());
+        assert!(l.turn(t) && !l.turn(t), "one at a time");
+        l.ended(t);
+        assert!(!l.turn(t + Duration::from_secs(9)) && l.turn(t + Duration::from_secs(10)));
+        l.ended(t);
+        assert!(!l.turn(t + Duration::from_secs(19)) && l.turn(t + Duration::from_secs(20)), "less and less often");
+    }
 
     #[test]
     fn names_and_full_screen() {

@@ -103,6 +103,10 @@ const ALL_PANELS: PanelDef[] = [
   { id: "snippets", title: "Snippets", icon: TextCursorInput, Comp: SnippetsPanel, guide: () => "Type a shortcut anywhere", windowsOnly: true },
 ];
 
-export const PANELS: PanelDef[] = ALL_PANELS.filter((p) => !(p.windowsOnly && (IS_MAC || IS_LINUX)) && !(IS_LINUX && (p.notOnLinux || (p.linuxNeeds && !LINUX_CAN[p.linuxNeeds]))));
+const panelsHere = () => ALL_PANELS.filter((p) => !(p.windowsOnly && (IS_MAC || IS_LINUX)) && !(IS_LINUX && (p.notOnLinux || (p.linuxNeeds && !LINUX_CAN[p.linuxNeeds]))));
+
+export const PANELS: PanelDef[] = panelsHere();
+// A window manager that starts after Aru can allow more (system/x11.rs).
+if (IS_LINUX && typeof window !== "undefined") window.addEventListener("aru:can", () => PANELS.splice(0, PANELS.length, ...panelsHere()));
 
 export const panelById = (id: string | undefined) => PANELS.find((p) => p.id === id);

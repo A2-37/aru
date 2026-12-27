@@ -27,12 +27,42 @@ pub fn keep_awake(minutes: i64) {
 
 /// 0 = off, -1 = indefinitely, else unix seconds when it ends.
 pub fn awake_state() -> i64 {
-    let v = AWAKE_UNTIL.load(Ordering::SeqCst);
-    if v > 0 && v <= now() {
-        AWAKE_UNTIL.store(0, Ordering::SeqCst);
-        return 0;
+    loop {
+        let v = AWAKE_UNTIL.load(Ordering::SeqCst);
+        if v <= 0 || v > now() {
+            return v;
+        }
+        // Over. Unless somebody just asked for a new one.
+        if AWAKE_UNTIL.compare_exchange(v, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            return 0;
+        }
     }
-    v
+}
+
+/// When to ask again for something that stopped holding: soon, then less and
+/// less often.
+#[derive(Default)]
+struct Again {
+    tries: u32,
+    at: Option<std::time::Instant>,
+}
+
+impl Again {
+    fn due(&mut self, holds: bool, now: std::time::Instant) -> bool {
+        if holds {
+            // It has to last a while before it counts as well again.
+            if self.at.is_some_and(|t| now > t + Duration::from_secs(60)) {
+                *self = Again::default();
+            }
+            return false;
+        }
+        if self.at.is_some_and(|t| now < t) {
+            return false;
+        }
+        self.tries += 1;
+        self.at = Some(now + Duration::from_secs(5) * 2u32.pow(self.tries.min(7)));
+        true
+    }
 }
 
 /// One thread owns the execution state; Windows ties it to the calling thread.
@@ -40,12 +70,16 @@ pub fn start_awake_thread() {
     std::thread::Builder::new()
         .name("aru-awake".into())
         .spawn(|| {
-            let mut on = false;
+            let (mut on, mut again) = (false, Again::default());
             loop {
                 let want = awake_state() != 0;
                 if want != on {
                     imp::set_awake(want);
-                    on = want;
+                    (on, again) = (want, Again::default());
+                } else if on && again.due(imp::awake_holds(), std::time::Instant::now()) {
+                    // What kept it awake has ended (somebody stopped it).
+                    crate::life::log("keep awake: it stopped holding; asking again");
+                    imp::set_awake(true);
                 }
                 std::thread::sleep(Duration::from_secs(5));
             }
@@ -124,10 +158,18 @@ pub fn show_in_folder(path: &str) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     {
         #[cfg(target_os = "macos")]
-        let child = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+        {
+            // It ends as soon as Finder has the file.
+            let out = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).output().map_err(|e| e.to_string())?;
+            if out.status.success() {
+                return Ok(());
+            }
+            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if why.is_empty() { "Finder couldn't show that file.".into() } else { why })
+        }
+        // (Explorer's own answer says nothing: it is 1 when all went well.)
         #[cfg(not(target_os = "macos"))]
-        let child = std::process::Command::new("explorer.exe").arg(format!("/select,{path}")).spawn();
-        child.map(|_| ()).map_err(|e| e.to_string())
+        std::process::Command::new("explorer.exe").arg(format!("/select,{path}")).spawn().map(|_| ()).map_err(|e| e.to_string())
     }
 }
 
@@ -152,6 +194,11 @@ mod imp {
                 SetThreadExecutionState(ES_CONTINUOUS);
             }
         }
+    }
+
+    /// Windows holds on to it by itself.
+    pub fn awake_holds() -> bool {
+        true
     }
 
     fn read_dword(name: PCWSTR) -> Option<u32> {
@@ -221,6 +268,10 @@ mod imp {
         }
     }
 
+    pub fn awake_holds() -> bool {
+        CAFFEINATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|ch| matches!(ch.try_wait(), Ok(None)))
+    }
+
     pub fn dark_mode() -> bool {
         Command::new("/usr/bin/defaults")
             .args(["read", "-g", "AppleInterfaceStyle"])
@@ -265,7 +316,7 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use crate::system::linux::{self, desktop, has, run};
+    use crate::system::linux::{self, desktop, has, run, run_in_english};
     use std::path::Path;
     use std::process::Child;
     use std::sync::Mutex;
@@ -292,8 +343,9 @@ mod imp {
         if on {
             let running = a.sleep.as_mut().is_some_and(|ch| matches!(ch.try_wait(), Ok(None)));
             if !running {
-                a.sleep = ["systemd-inhibit", "elogind-inhibit"].into_iter().filter(|c| has(c)).find_map(hold_sleep);
+                a.sleep = INHIBITORS.into_iter().filter(|c| has(c)).find_map(hold_sleep);
             }
+            // (Asking on a new connection before the old one closes leaves no gap.)
             a.screen = ask_desktop().inspect_err(|e| crate::life::log(&format!("keep awake: the desktop has no switch for it ({e})"))).ok();
             let (sleep, screen) = (a.sleep.is_some(), a.screen.is_some() || x11);
             crate::life::log(&format!("keep awake on: sleep {}, screen {}", if sleep { "held off" } else { "can't be" }, if screen { "stays on" } else { "can't be" }));
@@ -304,6 +356,14 @@ mod imp {
             }
             a.screen = None;
         }
+    }
+
+    const INHIBITORS: [&str; 2] = ["systemd-inhibit", "elogind-inhibit"];
+
+    /// Is sleep still held off, where it can be?
+    pub fn awake_holds() -> bool {
+        let mut a = AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+        a.sleep.as_mut().map_or_else(|| !INHIBITORS.into_iter().any(has), |ch| matches!(ch.try_wait(), Ok(None)))
     }
 
     fn hold_sleep(program: &str) -> Option<Child> {
@@ -390,16 +450,52 @@ mod imp {
         if theme.to_lowercase().contains("dark") == dark {
             return Some(theme.to_string());
         }
+        // Written as "Dark", "dark" or "DARK".
+        let swap = |from: &str, to: [&str; 3]| {
+            let at = theme.to_lowercase().rfind(from).filter(|at| theme.is_char_boundary(*at) && theme.is_char_boundary(at + from.len()));
+            at.map(|at| to.map(|t| format!("{}{t}{}", &theme[..at], &theme[at + from.len()..]))).into_iter().flatten()
+        };
         let names: Vec<String> = if dark {
             let parts: Vec<&str> = theme.split('-').collect();
             // Right after the name, then further along.
             let inside = (1..=parts.len()).rev().map(|i| [&parts[..i], &["Dark"], &parts[i..]].concat().join("-"));
-            [format!("{theme}-dark")].into_iter().chain(inside).collect()
+            let ends = [format!("{theme}-dark"), format!("{theme}-DARK"), format!("{theme}Dark")];
+            swap("light", ["Dark", "dark", "DARK"]).chain(ends).chain(inside).collect()
         } else {
-            let plain = theme.replace("-dark", "").replace("-Dark", "");
-            vec![plain, theme.replace("Dark", "Light").replace("dark", "light")]
+            swap("-dark", [""; 3]).chain(swap("dark", [""; 3])).chain(swap("dark", ["Light", "light", "LIGHT"])).collect()
         };
         names.into_iter().find(|n| n != theme && installed(n))
+    }
+
+    /// The colour schemes KDE has, and the one in use.
+    pub(super) fn kde_schemes(listed: &str) -> (Vec<String>, Option<String>) {
+        // " * BreezeDark (current color scheme)"
+        let rows: Vec<&str> = listed.lines().filter_map(|l| l.trim().strip_prefix("* ")).collect();
+        let name = |r: &str| r.split(" (").next().unwrap_or(r).trim().to_string();
+        (rows.iter().map(|r| name(r)).collect(), rows.iter().find(|r| r.ends_with(')')).map(|r| name(r)))
+    }
+
+    /// The scheme to go to: back to the one Aru switched away from, else the
+    /// one that goes with this one, else KDE's own.
+    pub(super) fn scheme_for(now: Option<&str>, dark: bool, swapped: Option<&(String, String)>, have: &[String]) -> String {
+        let is_dark = |s: &str| s.to_lowercase().contains("dark");
+        let back = swapped.filter(|(from, to)| Some(to.as_str()) == now && is_dark(from) == dark && have.contains(from)).map(|(from, _)| from.clone());
+        let pair = || counterpart(now?, dark, |n| have.iter().any(|h| h == n));
+        back.or_else(pair).unwrap_or_else(|| if dark { "BreezeDark" } else { "BreezeLight" }.into())
+    }
+
+    fn set_kde_scheme(dark: bool) -> Result<(), String> {
+        const TOOL: &str = "plasma-apply-colorscheme";
+        /// The last switch Aru made: from, to.
+        static SWAPPED: Mutex<Option<(String, String)>> = Mutex::new(None);
+        let mut swapped = SWAPPED.lock().unwrap_or_else(|e| e.into_inner());
+        let (have, now) = kde_schemes(&run_in_english(TOOL, &["--list-schemes"]).unwrap_or_default());
+        let next = scheme_for(now.as_deref(), dark, swapped.as_ref(), &have);
+        run(TOOL, &[&next])?;
+        if let Some(now) = now.filter(|n| *n != next) {
+            *swapped = Some((now, next));
+        }
+        Ok(())
     }
 
     pub fn dark_mode() -> bool {
@@ -420,7 +516,7 @@ mod imp {
 
     pub fn set_dark_mode(dark: bool) -> Result<(), String> {
         if kde() && has("plasma-apply-colorscheme") {
-            return run("plasma-apply-colorscheme", &[if dark { "BreezeDark" } else { "BreezeLight" }]).map(|_| ());
+            return set_kde_scheme(dark);
         }
         let themes = themes();
         // Newer apps go by a wish for dark, older ones by the theme.
@@ -521,6 +617,9 @@ mod imp {
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     pub fn set_awake(_on: bool) {}
+    pub fn awake_holds() -> bool {
+        true
+    }
     pub fn dark_mode() -> bool {
         false
     }
@@ -555,6 +654,28 @@ mod tests {
         keep_awake(0);
     }
 
+    #[test]
+    fn what_stopped_holding_is_asked_for_again() {
+        let (mut a, t) = (Again::default(), std::time::Instant::now());
+        let after = |s| t + Duration::from_secs(s);
+        assert!(!a.due(true, t));
+        assert!(a.due(false, t) && !a.due(false, after(5)) && a.due(false, after(11)));
+        assert!(!a.due(false, after(20)) && a.due(false, after(32)), "less and less often");
+        assert!(!a.due(true, after(200)) && a.due(false, after(201)), "well for a while: soon again");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kde_goes_back_to_your_own_colours() {
+        let (have, now) = imp::kde_schemes("You have the following color schemes on your system:\n * BreezeDark\n * Solar (current color scheme)\n * ExampleLight\n * ExampleDark\n");
+        assert_eq!((have.len(), now.as_deref()), (4, Some("Solar")));
+        let to = |now, dark, swapped: Option<(&str, &str)>| imp::scheme_for(Some(now), dark, swapped.map(|(a, b)| (a.into(), b.into())).as_ref(), &have);
+        assert_eq!((to("ExampleLight", true, None), to("ExampleDark", false, None)), ("ExampleDark".into(), "ExampleLight".into()));
+        assert_eq!(to("Solar", true, None), "BreezeDark");
+        assert_eq!(to("BreezeDark", false, Some(("Solar", "BreezeDark"))), "Solar");
+        assert_eq!(to("BreezeDark", false, Some(("Gone", "BreezeDark"))), "BreezeLight");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn dark_and_light_themes() {
@@ -566,6 +687,12 @@ mod tests {
             assert_eq!(pair(dark, true).as_deref(), Some(dark));
         }
         assert_eq!(pair("Plain", true), None);
+        let have = |t: &str| ["Example-Light", "Example-Dark", "Loud", "Loud-DARK"].contains(&t);
+        let pair = |t: &str, dark| imp::counterpart(t, dark, have);
+        for (light, dark) in [("Example-Light", "Example-Dark"), ("Loud", "Loud-DARK")] {
+            assert_eq!(pair(light, true).as_deref(), Some(dark));
+            assert_eq!(pair(dark, false).as_deref(), Some(light));
+        }
     }
 
     #[test]

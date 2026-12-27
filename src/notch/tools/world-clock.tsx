@@ -8,6 +8,7 @@ import {
   atWallTime,
   dateIn,
   dayWord,
+  daysApart,
   diffLabel,
   herePlace,
   offsetAt,
@@ -240,6 +241,7 @@ function WorldClock({ flash }: ToolCtx) {
           const part = partOfDay(wall.h);
           const Icon = DAY_ICON[part];
           const dw = dayWord(at, from.zone, p.zone);
+          const days = daysApart(at, from.zone, p.zone);
           const diff = offsetAt(p.zone, at) - offsetAt(from.zone, at);
           const isHere = same(p, here);
           return (
@@ -255,7 +257,7 @@ function WorldClock({ flash }: ToolCtx) {
                   <span className="wc-card-time num">{timeIn(p.zone, at)}</span>
                   {dw !== "Today" && (
                     <span className="wc-day" title={`${dw} there`}>
-                      {dw === "Tomorrow" ? "+1 day" : "−1 day"}
+                      {`${days > 0 ? "+" : "−"}${Math.abs(days)} ${Math.abs(days) === 1 ? "day" : "days"}`}
                     </span>
                   )}
                 </span>

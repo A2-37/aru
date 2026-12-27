@@ -8,6 +8,8 @@
 //! or the files of the shells you have (Linux) between marker lines, so it
 //! works with Aru closed and comes out cleanly when switched off.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::AppHandle;
@@ -59,7 +61,8 @@ pub const MANAGERS: &[(&str, &str, &str)] = &[
 
 /// Linux packages: the command, the name most distributions give its package,
 /// and where that's another one ("-" = not in that distribution). Commands in
-/// `KNOWN` that npm installs aren't repeated here.
+/// `KNOWN` that npm installs aren't repeated here. "a|b" is a, or b where the
+/// distribution's version has no a yet; "a%b" is both.
 /// scripts/verify/package-names.sh asks each distribution about all of them.
 pub const LINUX: &[(&str, &str, &str)] = &[
     ("git", "git", ""),
@@ -97,8 +100,8 @@ pub const LINUX: &[(&str, &str, &str)] = &[
     ("minikube", "minikube", "apt:- dnf:- apk:-"),
     ("terraform", "terraform", "apt:- dnf:- zypper:- xbps:- apk:-"),
     ("go", "go", "apt:golang-go dnf:golang"),
-    ("cargo", "rustup", "dnf:cargo"),
-    ("rustc", "rustup", "dnf:rust"),
+    ("cargo", "rustup", "apt:rustup|cargo dnf:cargo"),
+    ("rustc", "rustup", "apt:rustup|rustc dnf:rust"),
     ("rustup", "rustup", ""),
     ("java", "default-jdk", "dnf:java-latest-openjdk pacman:jdk-openjdk zypper:java-21-openjdk xbps:openjdk21 apk:openjdk21"),
     ("javac", "default-jdk", "dnf:java-latest-openjdk-devel pacman:jdk-openjdk zypper:java-21-openjdk-devel xbps:openjdk21 apk:openjdk21"),
@@ -116,7 +119,7 @@ pub const LINUX: &[(&str, &str, &str)] = &[
     ("yarn", "yarn", "apt:- dnf:yarnpkg"),
     ("az", "azure-cli", "apt:- xbps:- apk:-"),
     ("aws", "aws-cli", "apt:- dnf:awscli2"),
-    ("php", "php-cli", "pacman:php zypper:php8-cli xbps:php apk:php84"),
+    ("php", "php-cli", "pacman:php zypper:php8-cli xbps:php apk:php84|php85|php83|php82"),
     ("composer", "composer", "zypper:php-composer2"),
     ("ruby", "ruby", ""),
     ("perl", "perl", ""),
@@ -129,7 +132,7 @@ pub const LINUX: &[(&str, &str, &str)] = &[
     ("clang", "clang", ""),
     ("nmap", "nmap", "xbps:-"),
     ("sqlite3", "sqlite", "apt:sqlite3 zypper:sqlite3"),
-    ("psql", "postgresql", "apt:postgresql-client pacman:postgresql-libs apk:postgresql17-client xbps:postgresql17-client"),
+    ("psql", "postgresql", "apt:postgresql-client pacman:postgresql-libs apk:postgresql17-client|postgresql18-client|postgresql16-client|postgresql15-client xbps:postgresql17-client"),
     ("mysql", "mariadb", "apt:mariadb-client pacman:mariadb-clients zypper:mariadb-client xbps:mariadb-client apk:mariadb-client"),
     ("redis-cli", "redis", "apt:redis-tools dnf:valkey-compat-redis pacman:valkey"),
     ("ollama", "ollama", "apt:- dnf:- xbps:-"),
@@ -151,15 +154,21 @@ pub const LINUX: &[(&str, &str, &str)] = &[
     ("tesseract", "tesseract-ocr", "dnf:tesseract pacman:tesseract%tesseract-data-eng xbps:tesseract-ocr%tesseract-ocr-eng apk:tesseract-ocr%tesseract-ocr-data-eng"),
 ];
 
-/// The packages a command comes in, for one Linux package manager.
-fn linux_package(cmd: &str, manager: &str) -> Option<String> {
-    let (_, usual, others) = LINUX.iter().find(|k| k.0 == cmd)?;
+/// The packages a command can come in, for one Linux package manager, best
+/// first.
+fn linux_packages(cmd: &str, manager: &str) -> Vec<&'static str> {
+    let Some((_, usual, others)) = LINUX.iter().find(|k| k.0 == cmd) else { return Vec::new() };
     let pkg = others.split(' ').find_map(|o| o.strip_prefix(manager)?.strip_prefix(':')).unwrap_or(usual);
-    (pkg != "-").then(|| pkg.replace('%', " "))
+    pkg.split('|').filter(|p| *p != "-").collect()
 }
 
 /// The install line for a command here ("windows", "mac" or a Linux package manager).
 pub fn suggestion(cmd: &str, os: &str) -> Option<String> {
+    suggestion_from(cmd, os, None)
+}
+
+/// `there`: the packages this version of the distribution has, if known.
+fn suggestion_from(cmd: &str, os: &str, there: Option<&HashSet<String>>) -> Option<String> {
     let c = cmd.trim().to_lowercase();
     let c = c.strip_suffix(".exe").unwrap_or(&c);
     if !matches!(os, "windows" | "mac") {
@@ -167,7 +176,8 @@ pub fn suggestion(cmd: &str, os: &str) -> Option<String> {
             return Some(format!("npm install -g {n}"));
         }
         let (_, _, install) = MANAGERS.iter().find(|m| m.0 == os)?;
-        return Some(format!("{install} {}", linux_package(c, os)?));
+        let pkg = linux_packages(c, os).into_iter().find(|p| there.is_none_or(|t| p.split('%').all(|one| t.contains(one))))?;
+        return Some(format!("{install} {}", pkg.replace('%', " ")));
     }
     let (_, win, brew) = KNOWN.iter().find(|k| k.0 == c)?;
     let pkg = if os == "mac" { brew } else { win };
@@ -234,18 +244,75 @@ command_not_found_handler() {{
     )
 }
 
+/// Which of these packages the computer's own lists have: an older Ubuntu or
+/// Alpine lacks some. None where that can't be told quickly, or the lists
+/// were never fetched.
+#[cfg(target_os = "linux")]
+fn packages_there(manager: &str, names: &[&str]) -> Option<HashSet<String>> {
+    use crate::system::linux::run_in_english;
+    let ask = |program: &str, first: &[&str]| run_in_english(program, &[first, names].concat()).ok();
+    let found = match manager {
+        "apt" => named_by_apt(&ask("apt-cache", &["policy"])?),
+        "apk" => named_by_apk(&ask("apk", &["search", "-x"])?, names),
+        _ => return None,
+    };
+    (!found.is_empty()).then_some(found)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn packages_there(_manager: &str, _names: &[&str]) -> Option<HashSet<String>> {
+    None
+}
+
+/// `apt-cache policy`: "rustup:" and then "  Candidate: 1.26" or "(none)".
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn named_by_apt(out: &str) -> HashSet<String> {
+    let (mut found, mut name) = (HashSet::new(), "");
+    for l in out.lines() {
+        if !l.starts_with(' ') {
+            name = l.trim_end_matches(':');
+        } else if l.trim().strip_prefix("Candidate:").is_some_and(|c| c.trim() != "(none)") {
+            found.insert(name.to_string());
+        }
+    }
+    found
+}
+
+/// `apk search -x`: "php84-8.4.1-r0".
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn named_by_apk(out: &str, names: &[&str]) -> HashSet<String> {
+    let is = |l: &str, n: &str| l.strip_prefix(n).is_some_and(|v| v.is_empty() || v.strip_prefix('-').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())));
+    names.iter().filter(|n| out.lines().any(|l| is(l.trim(), n))).map(|n| n.to_string()).collect()
+}
+
+/// The install line for a command on this very computer.
+pub fn suggestion_here(cmd: &str) -> Option<String> {
+    let os = here()?;
+    let c = cmd.trim().to_lowercase();
+    let names: Vec<&str> = linux_packages(&c, os).iter().flat_map(|p| p.split('%')).collect();
+    // (With an answer for a package everybody has, no answer means no.)
+    let there = if names.is_empty() { None } else { packages_there(os, &[names, vec!["curl"]].concat()) };
+    suggestion_from(&c, os, there.as_ref())
+}
+
 /// Every command with an install line for one Linux package manager.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_tips(manager: &str) -> Vec<(&'static str, String)> {
+fn linux_tips(manager: &str, there: Option<&HashSet<String>>) -> Vec<(&'static str, String)> {
     let npm = KNOWN.iter().filter(|k| k.2.starts_with("npm:")).map(|k| k.0);
-    LINUX.iter().map(|k| k.0).chain(npm).filter_map(|c| Some((c, suggestion(c, manager)?))).collect()
+    LINUX.iter().map(|k| k.0).chain(npm).filter_map(|c| Some((c, suggestion_from(c, manager, there)?))).collect()
 }
 
 /// The bash and zsh blocks for Linux. Distributions often have a handler of
 /// their own: it still answers for the commands Aru doesn't know.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn linux_block(shell: &str, manager: &str) -> String {
-    let tips = linux_tips(manager);
+    let names: Vec<&str> = LINUX.iter().flat_map(|k| linux_packages(k.0, manager)).flat_map(|p| p.split('%')).collect();
+    linux_block_from(shell, manager, packages_there(manager, &names).as_ref())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_block_from(shell: &str, manager: &str, there: Option<&HashSet<String>>) -> String {
+    let tips = linux_tips(manager, there);
     if shell == "fish" {
         let cases: Vec<String> = tips.iter().map(|(c, s)| format!("    case {c}\n      set tip '{s}'")).collect();
         return format!(
@@ -315,18 +382,39 @@ pub fn without_block(text: &str) -> String {
 }
 
 /// The same for any block between two marker lines (env_vars has one too).
-pub fn without(text: &str, (begin, end): (&str, &str)) -> String {
-    let (Some(a), Some(b)) = (text.find(begin), text.find(end)) else { return text.to_string() };
-    if b < a {
-        return text.to_string();
+/// Only whole marker lines count, and only a pair of them: a marker somebody
+/// quotes, or one whose other half is gone, is left with the lines around it.
+pub fn without(text: &str, marks: (&str, &str)) -> String {
+    let mut text = text.to_string();
+    while let Some((a, b)) = find_block(&text, marks) {
+        let before = text[..a].trim_end_matches(['\n', '\r']);
+        let after = text[b..].trim_start_matches(['\n', '\r']);
+        text = match (before.is_empty(), after.is_empty()) {
+            (true, _) => after.to_string(),
+            (false, true) => format!("{before}\n"),
+            (false, false) => format!("{before}\n{after}"),
+        };
     }
-    let before = text[..a].trim_end_matches(['\n', '\r']);
-    let after = text[b + end.len()..].trim_start_matches(['\n', '\r']);
-    match (before.is_empty(), after.is_empty()) {
-        (true, _) => after.to_string(),
-        (false, true) => format!("{before}\n"),
-        (false, false) => format!("{before}\n{after}"),
+    text
+}
+
+/// Where the first whole block starts and ends.
+fn find_block(text: &str, (begin, end): (&str, &str)) -> Option<(usize, usize)> {
+    let (mut start, mut at) = (None, 0);
+    for line in text.split_inclusive('\n') {
+        // (A byte order mark can stand before the first line.)
+        let mark = line.trim_start_matches('\u{feff}');
+        let from = at + line.len() - mark.len();
+        at += line.len();
+        if mark.trim() == begin {
+            start = Some(from);
+        } else if mark.trim() == end {
+            if let Some(s) = start {
+                return Some((s, at));
+            }
+        }
     }
+    None
 }
 
 /// `text` with Aru's block added at the end (replacing an older one).
@@ -429,7 +517,7 @@ fn status() -> Status {
     let shells = imp::profiles()
         .into_iter()
         .map(|(name, path)| {
-            let on = matches!(read_profile(&path), Ok(Some((t, _))) if t.contains(BEGIN));
+            let on = matches!(read_profile(&path), Ok(Some((t, _))) if find_block(&t, (BEGIN, END)).is_some());
             Shell { name, path: path.to_string_lossy().into(), on }
         })
         .collect();
@@ -444,12 +532,18 @@ pub fn here() -> Option<&'static str> {
     Some(if cfg!(target_os = "macos") { "mac" } else { "windows" })
 }
 
+const NO_SHELL: &str = "Aru can help in bash, zsh and fish, and none of them is installed here";
+
 fn set(on: bool) -> Result<(), String> {
     if on && here().is_none() {
         return Err("Aru doesn't know this system's package manager yet".into());
     }
+    let profiles = imp::profiles();
+    if on && profiles.is_empty() {
+        return Err(NO_SHELL.into());
+    }
     let mut errors = Vec::new();
-    for (name, path) in imp::profiles() {
+    for (name, path) in profiles {
         if let Err(e) = update_profile(&path, on, &imp::block(&name)) {
             errors.push(format!("{name}: {e}"));
         }
@@ -475,7 +569,7 @@ pub fn call(_app: &AppHandle, action: &str, args: Value) -> Result<Value, String
         }
         "lookup" => {
             let cmd: String = wk::arg(&args, "command")?;
-            Ok(json!({ "tip": here().and_then(|m| suggestion(&cmd, m)) }))
+            Ok(json!({ "tip": suggestion_here(&cmd) }))
         }
         _ => Err(super::unknown("command-helper", action)),
     }
@@ -577,9 +671,9 @@ mod imp {
     use std::path::PathBuf;
 
     pub fn profiles() -> Vec<(String, PathBuf)> {
-        match std::env::var_os("HOME") {
-            Some(h) => vec![("zsh".into(), PathBuf::from(h).join(".zshrc"))],
-            None => Vec::new(),
+        match crate::tools::env_vars::unix::Place::here() {
+            Ok(p) => vec![("zsh".into(), p.zsh.join(".zshrc"))],
+            Err(_) => Vec::new(),
         }
     }
     pub fn block(_shell: &str) -> String {
@@ -614,11 +708,27 @@ mod tests {
         for (c, usual, others) in LINUX {
             assert!(seen.insert(*c), "{c} twice");
             assert!(!usual.is_empty() && !c.contains(' '));
+            assert!(!others.split(' ').any(|o| o.contains('|') && o.contains('%')));
             for o in others.split_whitespace() {
                 let (m, p) = o.split_once(':').unwrap();
                 assert!(managers.contains(&m) && !p.is_empty(), "{c}: {o}");
             }
         }
+    }
+
+    #[test]
+    fn older_distributions_get_what_they_have() {
+        let set = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        let jammy = set(&["cargo", "rustc", "ripgrep"]);
+        let tip = |c: &str, m: &str, there: &HashSet<String>| suggestion_from(c, m, Some(there));
+        assert_eq!(tip("cargo", "apt", &jammy).as_deref(), Some("sudo apt install cargo"));
+        assert_eq!(tip("rg", "apt", &jammy).as_deref(), Some("sudo apt install ripgrep"));
+        assert_eq!((tip("just", "apt", &jammy), tip("delta", "apt", &jammy)), (None, None));
+        assert_eq!(suggestion("cargo", "apt").as_deref(), Some("sudo apt install rustup"), "when nobody can say");
+        assert_eq!(tip("php", "apk", &set(&["php83"])).as_deref(), Some("sudo apk add php83"));
+        assert!(!linux_block_from("bash", "apt", Some(&jammy)).contains("rustup"));
+        assert_eq!(named_by_apt("jq:\n  Installed: (none)\n  Candidate: 1.6-2\n  Version table:\n     1.6-2 500\nold:\n  Installed: (none)\n  Candidate: (none)\n"), set(&["jq"]));
+        assert_eq!(named_by_apk("php83-8.3.1-r0\nphp83-cli-8.3-r0\ncurl\n", &["php83", "php8", "curl", "php84"]), set(&["php83", "curl"]));
     }
 
     /// Runs the block in each shell that's here, twice over as a re-read
@@ -681,6 +791,18 @@ mod tests {
         assert_eq!(without_block(&middle), "a\nb\n");
         assert_eq!(without_block("nothing here"), "nothing here");
         assert_eq!(with_block("", "B"), "B\n");
+    }
+
+    #[test]
+    fn only_whole_blocks_are_taken_out() {
+        let block = format!("{BEGIN}\nX\n{END}");
+        let quoted = format!("echo \"{BEGIN}\"\nexport IMPORTANT=1\n");
+        assert_eq!(without_block(&format!("{quoted}\n{block}\n")), quoted);
+        let half = format!("{BEGIN}\nexport IMPORTANT=1\n");
+        assert_eq!(without_block(&format!("{half}\n{block}\n")), half, "one that lost its end");
+        assert_eq!(without_block(&half), half);
+        assert_eq!(without_block(&format!("a\n{block}\nb\n{block}\nc\n")), "a\nb\nc\n", "both of two");
+        assert_eq!(without_block(&format!("a\r\n  {BEGIN}  \r\nX\r\n{END}\r\n")), "a\n");
     }
 
     #[test]

@@ -41,3 +41,26 @@ describe("my events", () => {
     expect(editorTimes({ date: "2026-12-11", endDate: "2026-12-01", from: "", to: "", allDay: true })).toEqual({ start: at(2026, 12, 11), end: at(2026, 12, 12) });
   });
 });
+
+const inZone = (tz: string, f: () => void) => {
+  const was = process.env.TZ;
+  process.env.TZ = tz;
+  try {
+    f();
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+};
+
+describe("the night the clocks go forward", () => {
+  const day = { date: "2024-03-10", endDate: "", allDay: false };
+  it("refuses a time that never comes, instead of saving a day-long event", () => {
+    inZone("America/New_York", () => {
+      expect(editorTimes({ ...day, from: "02:30", to: "03:15" }).start).toBeNaN();
+      expect(editorTimes({ ...day, from: "01:00", to: "02:30" }).end).toBeNaN();
+      const { start, end } = editorTimes({ ...day, from: "01:30", to: "03:15" });
+      expect(end - start).toBe(45 * 60);
+    });
+  });
+});

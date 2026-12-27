@@ -20,39 +20,32 @@ pub struct Holder {
 }
 
 /// Every file to check: the paths themselves plus, for folders, the files
-/// inside (up to `cap`).
+/// inside. At most `cap`, and whether there were more.
 pub fn targets(paths: &[String], cap: usize) -> (Vec<String>, bool) {
-    let mut out = Vec::new();
-    let mut truncated = false;
-    for p in paths {
-        let path = Path::new(p);
-        if path.is_dir() {
-            for e in walkdir::WalkDir::new(path).follow_links(false).into_iter().flatten() {
-                if e.file_type().is_file() {
-                    out.push(e.path().to_string_lossy().into_owned());
-                    if out.len() >= cap {
-                        truncated = true;
-                        break;
-                    }
-                }
-            }
+    let inside = |p: &String| -> Box<dyn Iterator<Item = String>> {
+        if Path::new(p).is_dir() {
+            let files = walkdir::WalkDir::new(p).follow_links(false).into_iter().flatten().filter(|e| e.file_type().is_file());
+            Box::new(files.map(|e| e.path().to_string_lossy().into_owned()))
         } else {
-            out.push(p.clone());
+            Box::new(std::iter::once(p.clone()))
         }
-        if out.len() >= cap {
-            truncated = true;
-            break;
-        }
-    }
-    (out, truncated)
+    };
+    let mut all = paths.iter().flat_map(inside);
+    let out: Vec<String> = all.by_ref().take(cap).collect();
+    (out, all.next().is_some())
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Report {
     pub holders: Vec<Holder>,
     pub checked: usize,
-    /// More files than Aru checks in one go (5,000).
+    /// There are more files than `checked`, which only counts so far.
     pub truncated: bool,
+    /// Those weren't checked: Windows is asked file by file, while a Mac and
+    /// Linux look at the whole folder.
+    pub cut: bool,
+    /// Why some of it may be missing.
+    pub partial: Option<String>,
 }
 
 pub fn find(paths: &[String]) -> Result<Report, String> {
@@ -65,11 +58,11 @@ pub fn find(paths: &[String]) -> Result<Report, String> {
         }
     }
     let (files, truncated) = targets(paths, 5000);
-    let mut holders = imp::holders(paths, &files)?;
+    let (mut holders, partial) = imp::holders(paths, &files)?;
     let me = std::process::id();
     holders.retain(|h| h.pid != me && h.pid != 0);
     holders.sort_by_key(|h| h.name.to_lowercase());
-    Ok(Report { holders, checked: files.len(), truncated })
+    Ok(Report { holders, checked: files.len(), truncated, cut: truncated && cfg!(windows), partial })
 }
 
 /// Parse `lsof -F pcn` output into holders.
@@ -109,6 +102,22 @@ pub fn parse_lsof(out: &str) -> Vec<Holder> {
         }
     }
     v
+}
+
+/// What `lsof` found, and why some of it may be missing. It ends with 1 both
+/// when nothing has the files open and when it couldn't look, so what it
+/// complains about tells the two apart.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn lsof_found(code: Option<i32>, out: &str, err: &str) -> Result<(Vec<Holder>, Option<String>), String> {
+    let found = parse_lsof(out);
+    let why = err.lines().map(str::trim).find(|l| !l.is_empty() && !l.contains("WARNING")).map(|l| l.trim_start_matches("lsof: ").to_string());
+    match (code, why) {
+        (Some(0), _) | (Some(1), None) => Ok((found, None)),
+        (_, why) => {
+            let why = why.unwrap_or_else(|| "it stopped early".into());
+            if found.is_empty() { Err(format!("Your Mac couldn't check this: {why}")) } else { Ok((found, Some(why))) }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -167,7 +176,7 @@ mod imp {
         }
     }
 
-    pub fn holders(_given: &[String], files: &[String]) -> Result<Vec<Holder>, String> {
+    pub fn holders(_given: &[String], files: &[String]) -> Result<(Vec<Holder>, Option<String>), String> {
         let mut out: Vec<Holder> = Vec::new();
         // One query for everything first; then, when it's a small set, ask
         // per file so each app shows which file it holds.
@@ -201,7 +210,7 @@ mod imp {
                 }
             }
         }
-        Ok(out)
+        Ok((out, None))
     }
 }
 
@@ -210,20 +219,40 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::Holder;
+    use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
 
-    pub fn holders(given: &[String], _files: &[String]) -> Result<Vec<Holder>, String> {
-        let wanted: Vec<PathBuf> = given.iter().map(|g| std::fs::canonicalize(g).unwrap_or_else(|_| g.into())).collect();
+    struct Wanted {
+        path: PathBuf,
+        /// Which file it is on the disk, unless it's a folder: a file can
+        /// have several names, and be open under another.
+        file: Option<(u64, u64)>,
+    }
+
+    pub fn holders(given: &[String], _files: &[String]) -> Result<(Vec<Holder>, Option<String>), String> {
+        let wanted: Vec<Wanted> = given
+            .iter()
+            .map(|g| {
+                let path = std::fs::canonicalize(g).unwrap_or_else(|_| g.into());
+                Wanted { file: std::fs::metadata(&path).ok().filter(|m| !m.is_dir()).map(|m| (m.dev(), m.ino())), path }
+            })
+            .collect();
         let proc = std::fs::read_dir("/proc").map_err(|e| e.to_string())?;
-        Ok(proc.flatten().filter_map(|e| holder(e.file_name().to_str()?.parse().ok()?, &e.path(), &wanted)).collect())
+        Ok((proc.flatten().filter_map(|e| holder(e.file_name().to_str()?.parse().ok()?, &e.path(), &wanted)).collect(), None))
     }
 
     /// Other people's programs can't be looked into, and are left out.
-    fn holder(pid: u32, proc: &Path, wanted: &[PathBuf]) -> Option<Holder> {
+    fn holder(pid: u32, proc: &Path, wanted: &[Wanted]) -> Option<Holder> {
         let mut files: Vec<String> = Vec::new();
-        let mut see = |p: &Path| {
+        let mut see = |p: &Path, open: &Path, number: Option<u64>| {
             // A folder is in use when anything inside it is.
-            if files.len() < 20 && wanted.iter().any(|w| p.starts_with(w)) {
+            let named = || wanted.iter().any(|w| p.starts_with(&w.path));
+            // Asked of the disk only for a file, and not again for its own number.
+            let linked = || {
+                let mut maybe = wanted.iter().filter_map(|w| w.file).filter(|f| number.is_none_or(|n| n == f.1)).peekable();
+                maybe.peek().is_some() && std::fs::metadata(open).is_ok_and(|m| maybe.any(|f| f == (m.dev(), m.ino())))
+            };
+            if files.len() < 20 && (named() || linked()) {
                 let p = p.to_string_lossy().into_owned();
                 if !files.contains(&p) {
                     files.push(p);
@@ -231,14 +260,18 @@ mod imp {
             }
         };
         for link in std::fs::read_dir(proc.join("fd")).ok()?.flatten().map(|f| f.path()).chain([proc.join("cwd"), proc.join("exe")]) {
-            if let Ok(p) = std::fs::read_link(link) {
-                see(&p);
+            if let Ok(p) = std::fs::read_link(&link) {
+                // (Not a pipe or a socket.)
+                if p.is_absolute() {
+                    see(&p, &link, None);
+                }
             }
         }
         // Files read straight from memory, such as libraries.
         for line in std::fs::read_to_string(proc.join("maps")).unwrap_or_default().lines() {
             if let Some(i) = line.find('/') {
-                see(Path::new(&line[i..]));
+                let p = Path::new(&line[i..]);
+                see(p, p, line.split_whitespace().nth(4).and_then(|n| n.parse().ok()));
             }
         }
         if files.is_empty() {
@@ -253,10 +286,10 @@ mod imp {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
-    use super::{parse_lsof, Holder};
+    use super::Holder;
     use std::path::Path;
 
-    pub fn holders(given: &[String], files: &[String]) -> Result<Vec<Holder>, String> {
+    pub fn holders(given: &[String], files: &[String]) -> Result<(Vec<Holder>, Option<String>), String> {
         let lsof = if Path::new("/usr/sbin/lsof").exists() { "/usr/sbin/lsof" } else { "lsof" };
         let mut cmd = std::process::Command::new(lsof);
         cmd.arg("-w").arg("-F").arg("pcn");
@@ -275,8 +308,7 @@ mod imp {
         }
         let _ = files;
         let out = cmd.output().map_err(|e| format!("Couldn't run lsof: {e}"))?;
-        // lsof exits 1 when nothing has the file open.
-        let mut v = parse_lsof(&String::from_utf8_lossy(&out.stdout));
+        let (mut v, partial) = super::lsof_found(out.status.code(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))?;
         let mut sys = sysinfo::System::new();
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         for h in &mut v {
@@ -298,7 +330,7 @@ mod imp {
                 .unwrap_or(name);
             h.can_end = h.pid > 1 && !critical.is_empty() && !crate::system::procs::is_critical(&critical);
         }
-        Ok(v)
+        Ok((v, partial))
     }
 }
 
@@ -341,6 +373,48 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].name, "Preview");
         assert_eq!(v[1].files, vec!["/Users/a/x.pdf", "/Users/a/y.txt"]);
+    }
+
+    #[test]
+    fn a_failed_lsof_is_not_nothing_found() {
+        let (ok, held) = (Ok((vec![], None)), "p123\ncPreview\nn/a\n");
+        assert_eq!(lsof_found(Some(1), "", ""), ok);
+        assert_eq!(lsof_found(Some(1), "", "lsof: WARNING: can't stat() x\n"), ok);
+        assert!(lsof_found(Some(1), "", "lsof: status error on /a: Permission denied\n").unwrap_err().ends_with("this: status error on /a: Permission denied"));
+        assert!(lsof_found(None, "", "").is_err());
+        let (found, partial) = lsof_found(Some(1), held, "lsof: can't read /b").unwrap();
+        assert_eq!((found.len(), partial.as_deref()), (1, Some("can't read /b")));
+        assert_eq!(lsof_found(Some(0), held, "").unwrap().1, None);
+    }
+
+    #[test]
+    fn exactly_the_most_files_is_all_of_them() {
+        let dir = std::env::temp_dir().join(format!("aru-locks-cap-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a", "b"] {
+            std::fs::write(dir.join(n), "").unwrap();
+        }
+        let given = [dir.to_string_lossy().into_owned()];
+        let of = |cap| (targets(&given, cap).0.len(), targets(&given, cap).1);
+        assert_eq!((of(1), of(2), of(3)), ((1, true), (2, false), (2, false)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_open_under_its_other_name_is_in_use() {
+        let dir = std::env::temp_dir().join(format!("aru-locks-link-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "").unwrap();
+        std::fs::hard_link(dir.join("a"), dir.join("b")).unwrap();
+        std::fs::write(dir.join("c"), "").unwrap();
+        let mut child = std::process::Command::new("sleep").arg("20").stdin(std::fs::File::open(dir.join("a")).unwrap()).spawn().unwrap();
+        let holds = |f: &str| find(&[dir.join(f).to_string_lossy().into_owned()]).unwrap().holders.iter().any(|h| h.pid == child.id());
+        let seen = (holds("a"), holds("b"), holds("c"));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(seen, (true, true, false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

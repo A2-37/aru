@@ -354,37 +354,39 @@ mod imp {
     use super::*;
     use std::path::PathBuf;
 
+    use crate::system::linux::{desktop_keys, for_this_desktop, has, locale, name_in};
+    use std::collections::HashMap;
+
     pub fn user_dir() -> Option<PathBuf> {
-        let cfg = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| crate::system::linux::home().map(|h| h.join(".config")))?;
-        Some(cfg.join("autostart"))
+        let own = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|d| d.is_absolute());
+        Some(own.or_else(|| crate::system::linux::home().map(|h| h.join(".config")))?.join("autostart"))
     }
 
-    fn kv(text: &str, key: &str) -> Option<String> {
-        let mut main = false;
-        for l in text.lines() {
-            let l = l.trim();
-            if l.starts_with('[') {
-                main = l == "[Desktop Entry]";
-            } else if main {
-                if let Some(v) = l.strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
-                    return Some(v.trim().to_string());
-                }
-            }
-        }
-        None
+    /// Everyone's, the most important first.
+    fn shared_dirs() -> Vec<PathBuf> {
+        shared_from(std::env::var("XDG_CONFIG_DIRS").ok().as_deref())
+    }
+
+    pub(super) fn shared_from(set: Option<&str>) -> Vec<PathBuf> {
+        let set = set.filter(|s| !s.is_empty()).unwrap_or("/etc/xdg");
+        set.split(':').map(PathBuf::from).filter(|d| d.is_absolute()).map(|d| d.join("autostart")).collect()
+    }
+
+    fn says(kv: &HashMap<String, String>, key: &str, value: &str) -> bool {
+        kv.get(key).is_some_and(|v| v.eq_ignore_ascii_case(value))
     }
 
     pub fn enabled(text: &str) -> bool {
-        let off = |k: &str| kv(text, k).is_some_and(|v| v.eq_ignore_ascii_case("true"));
-        !off("Hidden") && kv(text, "X-GNOME-Autostart-enabled").is_none_or(|v| !v.eq_ignore_ascii_case("false"))
+        let kv = desktop_keys(text);
+        !says(&kv, "Hidden", "true") && !says(&kv, "X-GNOME-Autostart-enabled", "false")
     }
 
     pub fn list() -> Result<Vec<StartupItem>, String> {
         let mut out: Vec<StartupItem> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let dirs = [(user_dir(), "You"), (Some(PathBuf::from("/etc/xdg/autostart")), "All users")];
+        let locale = locale();
+        let dirs = user_dir().map(|d| (d, "You")).into_iter().chain(shared_dirs().into_iter().map(|d| (d, "All users")));
         for (dir, scope) in dirs {
-            let Some(dir) = dir else { continue };
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
@@ -394,14 +396,20 @@ mod imp {
                 }
                 let Ok(text) = std::fs::read_to_string(&p) else { continue };
                 // Desktop-only helpers (OnlyShowIn another desktop) aren't startup apps here.
-                if !crate::system::linux::for_this_desktop(kv(&text, "OnlyShowIn").as_deref(), kv(&text, "NotShowIn").as_deref()) {
+                let kv = desktop_keys(&text);
+                let value = |k: &str| kv.get(k).map(String::as_str);
+                if !for_this_desktop(value("OnlyShowIn"), value("NotShowIn")) {
                     continue;
                 }
-                if kv(&text, "NoDisplay").is_some_and(|v| v.eq_ignore_ascii_case("true")) && scope == "All users" {
+                if says(&kv, "NoDisplay", "true") && scope == "All users" {
                     continue;
                 }
-                let name = kv(&text, "Name").unwrap_or_else(|| file.trim_end_matches(".desktop").to_string());
-                let command = kv(&text, "Exec").unwrap_or_default();
+                // Its program isn't installed (any more), so nothing starts.
+                if value("TryExec").is_some_and(|p| !p.is_empty() && !has(p)) {
+                    continue;
+                }
+                let name = name_in(&kv, locale.as_deref()).unwrap_or_else(|| file.trim_end_matches(".desktop").to_string());
+                let command = value("Exec").unwrap_or_default().to_string();
                 out.push(StartupItem {
                     id: file.clone(),
                     exe: command.split_whitespace().next().map(str::to_string),
@@ -424,7 +432,8 @@ mod imp {
         }
         let dir = user_dir().ok_or("no home folder")?;
         let mine = dir.join(id);
-        let text = std::fs::read_to_string(&mine).or_else(|_| std::fs::read_to_string(PathBuf::from("/etc/xdg/autostart").join(id))).map_err(|_| "That startup app is gone.".to_string())?;
+        let mut files = std::iter::once(mine.clone()).chain(shared_dirs().into_iter().map(|d| d.join(id)));
+        let text = files.find_map(|f| std::fs::read_to_string(f).ok()).ok_or("That startup app is gone.")?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(&mine, switched(&text, on)).map_err(|e| e.to_string())
     }
@@ -460,7 +469,6 @@ mod imp {
 
     /// GNOME Tweaks or KDE's Autostart page when installed, else the folder.
     pub fn open_settings() -> Result<(), String> {
-        use crate::system::linux::has;
         let try_spawn = |c: &str, a: &[&str]| crate::system::linux::start(crate::system::linux::command(c).args(a)).is_ok();
         if has("gnome-tweaks") && try_spawn("gnome-tweaks", &[]) {
             return Ok(());
@@ -514,6 +522,17 @@ mod tests {
         );
         assert_eq!(imp::switched(&imp::switched(f, false), true), imp::switched(f, true));
         assert_eq!(imp::switched("", true), "[Desktop Entry]\nHidden=false\nX-GNOME-Autostart-enabled=true\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_autostart_files() {
+        assert!(!enabled("[Desktop Entry]\nHidden = true\n"));
+        assert!(!enabled("[Desktop Entry]\nX-GNOME-Autostart-enabled = false\n"));
+        assert!(enabled("[Desktop Entry]\nName=A\n[Desktop Action x]\nHidden=true\n"));
+        let dirs = |d: &[&str]| d.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(imp::shared_from(None), dirs(&["/etc/xdg/autostart"]));
+        assert_eq!(imp::shared_from(Some("/a:b:/etc/xdg")), dirs(&["/a/autostart", "/etc/xdg/autostart"]));
     }
 
     #[test]

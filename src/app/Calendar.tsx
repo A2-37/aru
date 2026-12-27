@@ -8,7 +8,7 @@ import { dateText } from "../lib/intl";
 import { useAsync, useCached, useEvent, useJsonSetting, useNow } from "../lib/hooks";
 import { calendarShortcut } from "../lib/calendar-shortcuts";
 import { eventDescriptionText, isWebUrl, meetingUrl } from "../lib/links";
-import { editorTimes, fromInputs, myEventId, toInputs } from "../lib/myevents";
+import { editorTimes, fromInputs, myEventId, skippedTime, toInputs } from "../lib/myevents";
 import { eventLength, eventWhen, lengthText } from "../lib/event-times";
 import { CopyLink, Linked } from "../ui/links";
 import { Notice, Spinner, Switch } from "../ui/controls";
@@ -451,7 +451,11 @@ function EventEditor({ initial, onClose, onSaved }: { initial: MyEvent; onClose:
   const save = async () => {
     if (busy) return;
     const { start, end } = editorTimes({ date, endDate, from, to, allDay });
-    if (Number.isNaN(start) || Number.isNaN(end)) return setErr("Pick a date and time.");
+    if (Number.isNaN(start) || Number.isNaN(end)) {
+      const day = fromInputs(date, "00:00");
+      const gone = !allDay && !Number.isNaN(day) && [from, to].find((t) => t && skippedTime(fromInputs(date, t), t));
+      return setErr(gone ? `The clocks go forward that day, so ${gone} never comes. Pick another time.` : "Pick a date and time.");
+    }
     setBusy(true);
     setErr(null);
     setReauth(false);
@@ -522,7 +526,7 @@ function EventEditor({ initial, onClose, onSaved }: { initial: MyEvent; onClose:
               {length > 0 && (
                 <span className="faint num ev-len">
                   {lengthText(length)}
-                  {to < from ? ", ends next day" : ""}
+                  {to <= from ? ", ends next day" : ""}
                 </span>
               )}
             </>

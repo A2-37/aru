@@ -51,12 +51,16 @@ fn size_of(p: &Path) -> u64 {
     }
 }
 
+/// Files the system leaves in folders. Any other whose name starts with a dot,
+/// such as .env, was put there on purpose.
+const JUNK: &[&str] = &["desktop.ini", "Thumbs.db", ".DS_Store", ".localized", ".directory"];
+
 pub fn list(base: &Path) -> Result<Vec<Template>, String> {
     let d = ensure(base)?;
     let mut v: Vec<Template> = std::fs::read_dir(&d)
         .map_err(|e| e.to_string())?
         .flatten()
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.') && e.file_name() != "desktop.ini")
+        .filter(|e| !JUNK.iter().any(|j| e.file_name() == *j))
         .map(|e| {
             let p = e.path();
             Template { name: e.file_name().to_string_lossy().into_owned(), dir: p.is_dir(), size: size_of(&p), path: p.to_string_lossy().into_owned() }
@@ -110,9 +114,30 @@ fn copy_tree(from: &Path, to: &Path, rename: &dyn Fn(&std::ffi::OsStr) -> std::f
             copy_tree(&e.path(), &to.join(rename(&e.file_name())), rename)?;
         }
         Ok(())
+    } else if to.exists() {
+        Err(format!("There would be two files called {}", to.file_name().unwrap_or_default().to_string_lossy()))
     } else {
         std::fs::copy(from, to).map(|_| ()).map_err(|e| e.to_string())
     }
+}
+
+/// Two things in one folder that would get the same name ("$YYYY.md" beside
+/// "2026.md"), found before anything is made. Only Linux tells "a" from "A".
+fn same_name_twice(from: &Path, rename: &dyn Fn(&std::ffi::OsStr) -> std::ffi::OsString) -> Option<String> {
+    let mut names: std::collections::HashMap<String, std::ffi::OsString> = Default::default();
+    for e in std::fs::read_dir(from).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink())) {
+        let new = rename(&e.file_name()).to_string_lossy().into_owned();
+        let key = if cfg!(target_os = "linux") { new.clone() } else { new.to_lowercase() };
+        if let Some(other) = names.insert(key, e.file_name()) {
+            let mut two = [other, e.file_name()].map(|n| n.to_string_lossy().into_owned());
+            two.sort();
+            return Some(format!("{} and {} in this template would both be called {new}. Rename one of them", two[0], two[1]));
+        }
+        if let Some(p) = e.file_type().is_ok_and(|t| t.is_dir()).then(|| same_name_twice(&e.path(), rename)).flatten() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Make a copy of `template` inside `target_dir`. `name` overrides the
@@ -130,6 +155,10 @@ pub fn create(base: &Path, template: &str, target_dir: &str, name: Option<&str>)
     if !target.is_dir() {
         return Err("Pick a folder to create it in".into());
     }
+    // The copy would keep finding itself.
+    if target.canonicalize().is_ok_and(|t| t.starts_with(&canon_src)) {
+        return Err("That folder is inside the template itself. Pick another one".into());
+    }
     let now = chrono::Local::now();
     let raw = name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let filled = fill(&raw, now);
@@ -137,7 +166,14 @@ pub fn create(base: &Path, template: &str, target_dir: &str, name: Option<&str>)
         return Err(p);
     }
     let dest = free_name(target, &filled);
-    copy_tree(&canon_src, &dest, &|n| fill(&n.to_string_lossy(), now).into())?;
+    if let Some(p) = super::bulk_rename::too_long(&dest) {
+        return Err(p);
+    }
+    let rename = |n: &std::ffi::OsStr| fill(&n.to_string_lossy(), now).into();
+    if let Some(p) = same_name_twice(&canon_src, &rename) {
+        return Err(p);
+    }
+    copy_tree(&canon_src, &dest, &rename)?;
     Ok(dest.to_string_lossy().into_owned())
 }
 
@@ -226,6 +262,43 @@ mod tests {
         let t = chrono::Local.with_ymd_and_hms(2026, 12, 19, 9, 5, 0).unwrap();
         assert_eq!(fill("Report $YYYY-$MM-$DD $hh.$mm", t), "Report 2026-12-19 09.05");
         assert_eq!(fill("$YY", t), "26");
+    }
+
+    #[test]
+    fn a_template_is_copied_whole_or_not_at_all() {
+        let base = std::env::temp_dir().join(format!("aru-tpl-whole-{:016x}", rand::random::<u64>()));
+        let (tpl, out) = (dir(&base).join("Project"), base.join("out"));
+        std::fs::create_dir_all(tpl.join("notes")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        // Into itself, or a folder inside it.
+        for into in [&tpl, &tpl.join("notes")] {
+            assert!(create(&base, &s(&tpl), &s(into), None).unwrap_err().contains("inside the template"));
+        }
+        let year = chrono::Local::now().format("%Y").to_string();
+        std::fs::write(tpl.join("notes/$YYYY.md"), "one").unwrap();
+        std::fs::write(tpl.join(format!("notes/{year}.md")), "two").unwrap();
+        let why = create(&base, &s(&tpl), &s(&out), None).unwrap_err();
+        assert!(why.contains("$YYYY.md") && why.contains(&format!("{year}.md")), "{why}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&tpl).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_dotfile_can_be_a_template() {
+        let base = std::env::temp_dir().join(format!("aru-tpl-dot-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(base.join(".config")).unwrap();
+        std::fs::write(base.join(".env"), "A=1").unwrap();
+        let from = |n: &str| base.join(n).to_string_lossy().into_owned();
+        let env = add(&base, &from(".env")).unwrap();
+        add(&base, &from(".config")).unwrap();
+        std::fs::write(dir(&base).join(".DS_Store"), "").unwrap();
+        let names: Vec<String> = list(&base).unwrap().into_iter().map(|t| t.name).filter(|n| n.starts_with('.')).collect();
+        assert_eq!(names, [".config", ".env"]);
+        assert!(create(&base, &env, &base.join(".config").to_string_lossy(), None).unwrap().ends_with(".env"));
+        remove(&base, &env).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]

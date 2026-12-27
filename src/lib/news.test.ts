@@ -42,3 +42,12 @@ describe("ago", () => {
     expect(ago(NOW - 3 * 86_400, NOW)).toBe("3 d ago");
   });
 });
+
+describe("a story dated in the future", () => {
+  it("counts from when Aru first saw it", () => {
+    const s = (seen_at: number): NewsStory => ({ id: "a", source: "s", title: "", link: "", published: 9_999_999, kind: "breaking", seen_at });
+    const at = (seen: number) => newsView({ sources: [{ url: "s", title: "", local: false }], stories: [s(seen)] }, 200_000).worth.length;
+    expect(at(100_000)).toBe(0);
+    expect(at(190_000)).toBe(1);
+  });
+});

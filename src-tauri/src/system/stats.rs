@@ -356,27 +356,42 @@ mod imp {
     /// says "Not charging" with the plug in, so the plug is asked too.
     pub(super) fn battery_in(class: &std::path::Path) -> (Option<u8>, bool) {
         let Ok(rd) = std::fs::read_dir(class) else { return (None, false) };
-        let (mut left, mut size, mut plugged) = (0.0, 0.0, false);
+        let (mut packs, mut plugged) = (Vec::new(), false);
         for e in rd.flatten() {
             let read = |f: &str| std::fs::read_to_string(e.path().join(f)).ok().map(|s| s.trim().to_string());
             let number = |f: &str| read(f).and_then(|s| s.parse::<f64>().ok());
+            let more = |f: &str| number(f).filter(|n| *n > 0.0);
             // The batteries of a mouse or a phone, not this computer's.
             if read("scope").as_deref() == Some("Device") {
                 continue;
             }
             match read("type").as_deref() {
-                Some("Battery") => {
-                    let Some(percent) = number("capacity") else { continue };
-                    let full = number("energy_full").or_else(|| number("charge_full")).filter(|f| *f > 0.0).unwrap_or(1.0);
-                    left += percent.clamp(0.0, 100.0) * full;
-                    size += full;
+                // (An empty battery bay is listed too.)
+                Some("Battery") if number("present") != Some(0.0) => {
+                    let share = |now: &str, full: &str| Some(number(now)? / more(full)? * 100.0);
+                    let percent = number("capacity").or_else(|| share("energy_now", "energy_full")).or_else(|| share("charge_now", "charge_full"));
+                    let Some(percent) = percent else { continue };
+                    // In µWh. Some count in µAh, which is as much as the volts
+                    // make of it (a usual laptop's, where they aren't told).
+                    let volts = || more("voltage_min_design").or_else(|| more("voltage_now")).unwrap_or(11.1e6) / 1e6;
+                    let size = more("energy_full").or_else(|| more("charge_full").map(|c| c * volts()));
+                    packs.push((percent.clamp(0.0, 100.0), size));
                     plugged |= matches!(read("status").as_deref(), Some("Charging" | "Full"));
                 }
-                Some("Mains" | "USB") => plugged |= number("online").is_some_and(|v| v > 0.0),
+                // USB_C, USB_PD, USB_DCP... are kinds of plug too.
+                Some(t) if matches!(t, "Mains" | "Wireless" | "BrickID") || t.starts_with("USB") => plugged |= number("online").is_some_and(|v| v > 0.0),
                 _ => {}
             }
         }
-        if size > 0.0 { (Some((left / size).round() as u8), plugged) } else { (None, false) }
+        if packs.is_empty() {
+            return (None, false);
+        }
+        // One that doesn't say its size counts as an average one.
+        let sizes: Vec<f64> = packs.iter().filter_map(|p| p.1).collect();
+        let usual = if sizes.is_empty() { 1.0 } else { sizes.iter().sum::<f64>() / sizes.len() as f64 };
+        let all: f64 = packs.iter().map(|p| p.1.unwrap_or(usual)).sum();
+        let left: f64 = packs.iter().map(|p| p.0 * p.1.unwrap_or(usual)).sum();
+        (Some((left / all).round() as u8), plugged)
     }
 
     pub fn uptime() -> u64 {
@@ -494,6 +509,20 @@ mod tests {
         put("AC", &[("online", "0")]);
         put("BAT1", &[("type", "Battery"), ("capacity", "20"), ("status", "Discharging"), ("energy_full", "20")]);
         assert_eq!(imp::battery_in(&class), (Some(65), false), "two, by size");
+        put("BAT2", &[("type", "Battery"), ("capacity", "0"), ("present", "0")]);
+        assert_eq!(imp::battery_in(&class), (Some(65), false), "an empty bay");
+        put("usb", &[("type", "USB_PD"), ("online", "1")]);
+        assert_eq!(imp::battery_in(&class), (Some(65), true), "charging over USB-C");
+        std::fs::remove_dir_all(&class).unwrap();
+        put("BAT0", &[("type", "Battery"), ("capacity", "100"), ("energy_full", "50000000")]);
+        put("BAT1", &[("type", "Battery"), ("capacity", "0"), ("charge_full", "5000000"), ("voltage_min_design", "10000000")]);
+        assert_eq!(imp::battery_in(&class), (Some(50), false), "one counts in Wh, one in Ah");
+        std::fs::remove_dir_all(class.join("BAT1")).unwrap();
+        put("BAT1", &[("type", "Battery"), ("capacity", "0")]);
+        assert_eq!(imp::battery_in(&class), (Some(50), false), "one doesn't say its size");
+        std::fs::remove_dir_all(&class).unwrap();
+        put("BAT0", &[("type", "Battery"), ("energy_now", "20"), ("energy_full", "80")]);
+        assert_eq!(imp::battery_in(&class), (Some(25), false), "no percentage of its own");
         std::fs::remove_dir_all(&class).unwrap();
     }
 

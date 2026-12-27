@@ -29,6 +29,7 @@ export type Preview = {
   width: number | null;
   height: number | null;
   rows: string[][] | null;
+  more_rows: boolean;
   entries: Entry[] | null;
   item_count: number | null;
   hex: string | null;
@@ -213,7 +214,7 @@ export function PreviewView({ p, open }: { p: Preview; open?: (path: string) => 
         </button>
       )}
       {body}
-      {p.truncated && <p className="faint">Showing the first 512 KB.</p>}
+      {p.more_rows ? <p className="faint">Showing the first {p.rows?.length} rows. There are more.</p> : p.truncated && <p className="faint">Showing the first 512 KB.</p>}
     </div>
   );
 }
@@ -294,11 +295,13 @@ const useStack = createSession<Look[]>([]);
 
 function QuickLook(_: ToolCtx) {
   const [stack, setStack] = useStack();
-  const [p, setP] = useState<Preview | null>(null);
+  const [last, setP] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const top = stack[stack.length - 1] as Look | undefined;
   const cur = top?.path;
+  // Never the file before this one, beside buttons that act on this one.
+  const p = last?.path === cur ? last : null;
 
   useEffect(() => {
     if (!cur) return setP(null);

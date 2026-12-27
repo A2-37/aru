@@ -32,15 +32,17 @@ pub struct Gallery {
     pub total: u64,
 }
 
+/// The most cards in a folder.
+const MOST: usize = 2000;
+
 pub fn gallery(path: &str, show_hidden: bool) -> Result<Gallery, String> {
     let p = Path::new(path);
     if !p.is_dir() {
         return Err("Pick a folder".into());
     }
-    let (entries, total, _) = super::quick_look::folder(p, 2000);
+    let (entries, total, _) = super::quick_look::folder(p, MOST, |name| show_hidden || !name.starts_with('.'));
     let cards = entries
         .into_iter()
-        .filter(|e| show_hidden || !e.name.starts_with('.'))
         .map(|e| {
             let (kind, _, lang) = if e.dir { ("folder", "", "") } else { classify(&e.name) };
             Card {

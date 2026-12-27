@@ -43,22 +43,48 @@ export function renderNote(text: string, tasks = false): string {
  *  "[[Note#Heading]]" and "[text](Folder/Note.md)" both give a note's name. */
 export function linkedNote(href: string): string | null {
   const wiki = href.startsWith(NOTE_HREF);
-  if (!wiki && (/^[a-z][a-z0-9+.-]*:|^[#/]/i.test(href) || !/\.md(#|$)/i.test(href))) return null;
+  // In a web address "#" and "?" end the path; one that belongs to the name is written %23 or %3F.
+  const path = wiki ? href.slice(NOTE_HREF.length) : href.replace(/[?#].*$/, "");
+  if (!wiki && (/^[a-z][a-z0-9+.-]*:|^[#/]/i.test(href) || !/\.md$/i.test(path))) return null;
   try {
-    const name = decodeURIComponent(wiki ? href.slice(NOTE_HREF.length) : href);
-    return name.replace(/#.*$/, "").replace(/^\.\//, "").replace(/\.md$/i, "").trim() || null;
+    const name = decodeURIComponent(path);
+    return (wiki ? name.replace(/#.*$/, "") : name).replace(/^\.\//, "").replace(/\.md$/i, "").trim() || null;
   } catch {
     return null;
   }
 }
 
-/** The file a linked name means: that path, or a note of that name anywhere
- *  in the vault (the one nearest the top), as Obsidian looks it up. */
-export function findNote(files: string[], name: string): string | null {
-  const want = `${name}.md`.toLowerCase();
-  const hits = files.filter((f) => f.toLowerCase() === want || f.toLowerCase().endsWith(`/${want}`));
-  return hits.sort((a, b) => a.split("/").length - b.split("/").length)[0] ?? null;
+/** `name` as seen from the folder of the note `from`, or null when it leaves the vault. */
+function beside(from: string, name: string): string | null {
+  const at = from.split("/").slice(0, -1);
+  for (const part of name.split("/")) {
+    if (part === "..") {
+      if (at.pop() === undefined) return null;
+    } else if (part && part !== ".") at.push(part);
+  }
+  return at.join("/");
 }
+
+/** The file a linked name means: that path, or a note of that name anywhere
+ *  in the vault (the one nearest the top), as Obsidian looks it up. Capitals
+ *  as written win, since "foo.md" and "Foo.md" can be two notes.
+ *  `from`: the note holding the link, when its path starts there, as in
+ *  "[text](../Note.md)". */
+export function findNote(files: string[], name: string, from?: string): string | null {
+  const near = from === undefined ? null : beside(from, name);
+  const named = name.replace(/^(?:\.{1,2}\/)+/, "");
+  const exact = (want: string) => files.find((f) => f === want) ?? files.find((f) => f.toLowerCase() === want.toLowerCase());
+  const hit = near && exact(`${near}.md`);
+  if (hit) return hit;
+  const want = `${named}.md`;
+  const low = want.toLowerCase();
+  const hits = files.filter((f) => f.toLowerCase() === low || f.toLowerCase().endsWith(`/${low}`));
+  const other = (f: string) => (f === want || f.endsWith(`/${want}`) ? 0 : 1);
+  return hits.sort((a, b) => other(a) - other(b) || a.split("/").length - b.split("/").length)[0] ?? null;
+}
+
+/** A link written with a path, as "[text](../Note.md)", starts at its own note; "[[Note]]" doesn't. */
+export const isPathLink = (href: string) => !href.startsWith(NOTE_HREF);
 
 /** The note with its nth tick box (as rendered, from 0) switched. */
 export function toggleTask(text: string, n: number): string {

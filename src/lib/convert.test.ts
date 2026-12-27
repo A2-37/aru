@@ -147,3 +147,40 @@ describe("the ways people ask", () => {
   it.each(["the cat", "5 ft 13 in", "how many people in india", "cat dog", "5 km kg", "new york"])("leaves alone: %s", (q) => expect(convert(q, rates)).toEqual([]));
   it("doesn't take words for money before the rates load", () => expect(parseConvert("the end", null)).toBeNull());
 });
+
+describe("answers at the edges", () => {
+  const flat: Rates = { base: "USD", date: "", fetched_at: 0, rates: { USD: 1, EUR: 1, IDR: 16_500 } };
+
+  it("writes tiny amounts out and refuses endless ones", () => {
+    expect(convert("1 bit to TB", null)[0]).toMatchObject({ title: "1.25e-13 TB", copy: "1.25e-13" });
+    expect(convert("1e308 km to m", null)).toEqual([]);
+    expect(convert("1e306 million USD to EUR", flat)).toEqual([]);
+  });
+
+  it("tells a calorie from a kilocalorie", () => {
+    expect(convert("1 cal to kJ", null)[0].copy).toBe("0.00418");
+    expect(convert("1 Cal to kJ", null)[0].copy).toBe("4.18");
+    expect(convert("200 calories to kJ", null)[0].copy).toBe("836.8");
+  });
+
+  it("knows only its own words", () => {
+    expect(zoneAnswer("time in constructor", 1704067200000)).toBeNull();
+    expect(convert("1 C to constructor", null)).toEqual([]);
+  });
+
+  it("copies the cents it shows", () => {
+    expect(convert("1.005 USD to EUR", flat)[0]).toMatchObject({ title: "€1.01", copy: "1.01" });
+    const [tiny] = convert("0.01 IDR to USD", flat);
+    expect(tiny).toMatchObject({ title: "$0.000000606", copy: "0.000000606" });
+  });
+
+  it("says when the clocks skip the time asked for", () => {
+    const at = Date.UTC(2024, 2, 10, 12);
+    expect(zoneAnswer("2:30am new york to london", at)?.sub).toMatch(/^The clocks skip 2:30\sAM New York that day\. 3:30\sAM =$/);
+    expect(zoneAnswer("3:30am new york to london", at)?.sub).toMatch(/^3:30\sAM New York =$/);
+  });
+
+  it("thinks in euros in Bulgaria", () => {
+    expect(homeCurrency("bg-BG")).toBe("EUR");
+  });
+});

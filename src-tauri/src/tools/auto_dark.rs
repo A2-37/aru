@@ -4,7 +4,7 @@
 //! or when turned on), so flipping the theme by hand in between sticks
 //! until the next set time.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Timelike;
 use serde_json::{json, Value};
@@ -36,6 +36,36 @@ pub fn dark_wanted(now: u32, dark_at: u32, light_at: u32) -> bool {
         // Evening to morning: dark across midnight.
         std::cmp::Ordering::Greater => now >= dark_at || now < light_at,
         std::cmp::Ordering::Less => now >= dark_at && now < light_at,
+    }
+}
+
+/// What the schedule did last, and when to try again if that failed.
+#[derive(Default)]
+struct Done {
+    last: Option<(bool, u32, u32)>,
+    again: Option<Instant>,
+}
+
+impl Done {
+    /// Bring the theme in line with the plan, once for each switch. A theme
+    /// changed by hand after that stays.
+    fn step(&mut self, p: &Plan, minute: u32, now: Instant, switch: impl FnOnce(bool) -> Result<(), String>) {
+        // The same time for both means it never switches.
+        if !p.on || p.dark_at == p.light_at {
+            *self = Done::default();
+            return;
+        }
+        let want = dark_wanted(minute, p.dark_at, p.light_at);
+        let key = (want, p.dark_at, p.light_at);
+        if self.last == Some(key) && self.again.is_none_or(|t| now < t) {
+            return;
+        }
+        // Early after login the desktop may not be listening yet.
+        self.again = switch(want).err().map(|e| {
+            crate::life::log(&format!("auto dark mode: {e}"));
+            now + Duration::from_secs(120)
+        });
+        self.last = Some(key);
     }
 }
 
@@ -75,24 +105,10 @@ pub fn start(app: &AppHandle) {
     std::thread::Builder::new()
         .name("aru-auto-dark".into())
         .spawn(move || {
-            let mut last: Option<(bool, u32, u32)> = None;
+            let mut done = Done::default();
             loop {
                 crate::life::guarded(|| {
-                    let p = plan(&app);
-                    if !p.on {
-                        last = None;
-                        return;
-                    }
-                    let want = dark_wanted(now_minutes(), p.dark_at, p.light_at);
-                    let key = (want, p.dark_at, p.light_at);
-                    if last != Some(key) {
-                        last = Some(key);
-                        if controls::dark_mode() != want {
-                            if let Err(e) = controls::set_dark_mode(want) {
-                                crate::life::log(&format!("auto dark mode: {e}"));
-                            }
-                        }
-                    }
+                    done.step(&plan(&app), now_minutes(), Instant::now(), |want| if controls::dark_mode() == want { Ok(()) } else { controls::set_dark_mode(want) });
                 });
                 std::thread::sleep(Duration::from_secs(20));
             }
@@ -110,6 +126,31 @@ mod tests {
         assert_eq!(minutes("7:05"), Some(425));
         assert_eq!(minutes("24:00"), None);
         assert_eq!(minutes("nope"), None);
+    }
+
+    #[test]
+    fn switches_once_and_tries_again_after_a_failure() {
+        let p = |on, dark_at, light_at| Plan { on, dark_at, light_at };
+        let (mut d, t) = (Done::default(), Instant::now());
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ask = |ok: bool| {
+            let asked = &asked;
+            move |want| {
+                asked.borrow_mut().push(want);
+                if ok { Ok(()) } else { Err("not ready".to_string()) }
+            }
+        };
+        d.step(&p(true, 600, 600), 1200, t, ask(true));
+        assert!(asked.take().is_empty(), "the same time twice never switches");
+        d.step(&p(true, 1140, 420), 1200, t, ask(false));
+        d.step(&p(true, 1140, 420), 1200, t + Duration::from_secs(20), ask(true));
+        assert_eq!(asked.take(), [true], "not at once again");
+        d.step(&p(true, 1140, 420), 1202, t + Duration::from_secs(121), ask(true));
+        assert_eq!(asked.take(), [true]);
+        d.step(&p(true, 1140, 420), 1300, t + Duration::from_secs(9999), ask(true));
+        assert!(asked.take().is_empty(), "changed by hand since: it stays");
+        d.step(&p(true, 1140, 420), 420, t + Duration::from_secs(9999), ask(true));
+        assert_eq!(asked.take(), [false]);
     }
 
     #[test]

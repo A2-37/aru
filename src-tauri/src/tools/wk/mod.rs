@@ -4,6 +4,8 @@
 
 pub mod appsets;
 pub mod geom;
+#[cfg(any(target_os = "macos", test))]
+pub mod hop_id;
 pub mod keys;
 pub mod zones;
 

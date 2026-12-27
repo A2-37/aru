@@ -38,8 +38,8 @@ pub fn start(_app: &AppHandle) {}
 fn needs() -> Option<String> {
     #[cfg(target_os = "linux")]
     if !crate::system::linux::has("tesseract") {
-        use super::command_helper::{here, suggestion};
-        return Some(here().and_then(|m| suggestion("tesseract", m)).unwrap_or_else(|| "tesseract".into()));
+        use super::command_helper::suggestion_here;
+        return Some(suggestion_here("tesseract").unwrap_or_else(|| "tesseract".into()));
     }
     None
 }

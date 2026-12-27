@@ -48,25 +48,72 @@ fn from_manager(name: &str, supports: impl Fn(&str) -> bool) -> (bool, bool, boo
     (windows, windows && supports("_NET_WM_STATE_ABOVE"), windows && place)
 }
 
+static CAN: Mutex<Option<Can>> = Mutex::new(None);
+
 pub fn can() -> Can {
-    static CAN: OnceLock<Can> = OnceLock::new();
-    *CAN.get_or_init(|| {
-        if linux::wayland_session() || with(|_| Some(())).is_none() {
-            return Can::default();
+    // At login Aru and the window manager start together, and people's
+    // startup files often name Aru first.
+    *CAN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| look(Duration::from_secs(2)).unwrap_or(Can { screen: x11_only(), ..Can::default() }))
+}
+
+fn x11_only() -> bool {
+    !linux::wayland_session() && with(|_| Some(())).is_some()
+}
+
+/// Ask the window manager. None: there isn't one, for as long as `patience`.
+fn look(patience: Duration) -> Option<Can> {
+    if !x11_only() {
+        return Some(Can::default());
+    }
+    let started = Instant::now();
+    loop {
+        let (name, known) = (linux::window_manager(), supported());
+        if let (Some(name), false) = (name, known.is_empty()) {
+            let (windows, above, place) = from_manager(&name, |a| known.iter().any(|k| k == a));
+            return Some(Can { screen: true, windows, above, place });
         }
-        // At login Aru and the window manager start together, and people's
-        // startup files often name Aru first.
-        let started = Instant::now();
-        let (name, known) = loop {
-            let (name, known) = (linux::window_manager(), supported());
-            if (name.is_some() && !known.is_empty()) || started.elapsed() > Duration::from_secs(2) {
-                break (name.unwrap_or_default(), known);
+        if started.elapsed() > patience {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Calls `changed` when a window manager arrives late or takes another's
+/// place, and lets Aru do other things. It sleeps until the desktop's own
+/// notes change.
+pub fn watch_can(changed: impl Fn() + Send + 'static) {
+    if !x11_only() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("aru-window-manager".into()).spawn(move || {
+        let Some(x) = connect() else { return };
+        let wake = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        let notes = [atom(&x.conn, "_NET_SUPPORTING_WM_CHECK"), atom(&x.conn, "_NET_SUPPORTED")];
+        if x.conn.change_window_attributes(x.root, &wake).is_err() || x.conn.flush().is_err() {
+            return;
+        }
+        loop {
+            // (Asked once before waiting: it may have come in between.)
+            if let Some(new) = look(Duration::ZERO) {
+                let old = CAN.lock().unwrap_or_else(|e| e.into_inner()).replace(new);
+                if old.is_some_and(|o| o != new) {
+                    crate::life::log(&format!("window tools: the window manager now allows {new:?}"));
+                    crate::life::guarded(&changed);
+                }
             }
-            std::thread::sleep(Duration::from_millis(25));
-        };
-        let (windows, above, place) = from_manager(&name, |a| known.iter().any(|k| k == a));
-        Can { screen: true, windows, above, place }
-    })
+            loop {
+                match x.conn.wait_for_event() {
+                    Ok(x11rb::protocol::Event::PropertyNotify(e)) if notes.contains(&Some(e.atom)) => break,
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+            }
+            // It writes several, one after another.
+            std::thread::sleep(Duration::from_millis(500));
+            while matches!(x.conn.poll_for_event(), Ok(Some(_))) {}
+        }
+    });
 }
 
 /// What the window manager says it answers to.
@@ -82,6 +129,11 @@ fn supported() -> Vec<String> {
 /// Tells every page what `can` says, before its own scripts run.
 pub fn page_script() -> String {
     format!("window.__ARU_LINUX__ = {};", serde_json::to_string(&can()).unwrap_or_else(|_| "{}".into()))
+}
+
+/// Tells a page that is open already.
+pub fn page_update() -> String {
+    format!("Object.assign(window.__ARU_LINUX__ ??= {{}}, {}); window.dispatchEvent(new Event('aru:can'));", serde_json::to_string(&can()).unwrap_or_else(|_| "{}".into()))
 }
 
 struct X {

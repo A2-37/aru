@@ -57,3 +57,30 @@ describe("paste as", () => {
     expect(pasteAs("b64dec", encodedUnicode)).toBe(largeUnicode);
   });
 });
+
+describe("paste as keeps what the text means", () => {
+  it("keeps minus signs when adding bullets", () => {
+    expect(pasteAs("list", "-12\n-3\n- milk\n* eggs\n•tea")).toBe("- -12\n- -3\n- milk\n- eggs\n- tea");
+  });
+
+  it("keeps every digit of a JSON number", () => {
+    expect(pasteAs("jsonmin", '{ "id": 9007199254740993, "big": 1e400 }')).toBe('{"id":9007199254740993,"big":1e400}');
+    expect(pasteAs("json", '{"a":[1.0,{}],"b":[],"c":"x: \\"[1, 2]\\""}')).toBe('{\n  "a": [\n    1.0,\n    {}\n  ],\n  "b": [],\n  "c": "x: \\"[1, 2]\\""\n}');
+    expect(() => pasteAs("json", '{"a":}')).toThrow(/isn't valid JSON/);
+  });
+
+  it("keeps both members of a JSON object with the same key", () => {
+    expect(pasteAs("jsonmin", '{"x":1,"x":2}')).toBe('{"x":1,"x":2}');
+    expect(pasteAs("json", '{"x":1,"x":2}')).toBe('{\n  "x": 1,\n  "x": 2\n}');
+  });
+
+  it("gives back the exact text from Base64", () => {
+    expect(pasteAs("b64dec", "77u/YQ==")).toBe("\ufeffa");
+  });
+
+  it("changes case across quotes, accents and rare letters", () => {
+    expect(pasteAs("sentence", "“HELLO.” NEXT. (AND) MORE")).toBe("“Hello.” Next. (And) more");
+    expect(pasteAs("snake", "caféMenu")).toBe("café_menu");
+    expect(pasteAs("camel", "test 𐐨ord")).toBe("test𐐀ord");
+  });
+});

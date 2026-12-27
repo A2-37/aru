@@ -17,7 +17,7 @@ const KEY = "tool.app-sets.items";
 
 function launchText(r: Report): [string, string | undefined] {
   const parts = [r.started && `started ${r.started}`, r.moved && `moved ${r.moved}`].filter(Boolean).join(", ");
-  return [parts ? `Done: ${parts}` : "Nothing to do", r.failed.length ? `Couldn't open ${r.failed.join("; ")}` : undefined];
+  return [parts ? `Done: ${parts}` : "Nothing to do", r.failed.length ? `Not done: ${r.failed.join("; ")}` : undefined];
 }
 
 /** Launch a saved set by name (the command bar uses this too). */

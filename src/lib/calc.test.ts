@@ -147,3 +147,20 @@ describe("asked in words", () => {
   it.each([["what is 15% of 80", 12], ["what's 2+2?", 4], ["12*7=", 84], ["2**10", 1024]])("%s", (q, v) => expect(calc(q)).toBe(v));
   it("still ignores plain words", () => expect(calc("what is love")).toBeNull());
 });
+
+describe("calculator noise and percentages", () => {
+  it("drops only what is noise", () => {
+    expect(calc("sin(1000000000000000)")).toBeCloseTo(Math.sin(1e15), 10);
+    expect(calc("1000000000000000+0.5-1000000000000000+sin(0)")).toBe(0.5);
+    expect(calc("sin(0)+1000000000000000+0.5-1000000000000000")).toBe(0.5);
+    for (const zero of ["sin(pi)", "sin(100*pi)", "cos(pi/2)", "sin(pi/6)-0.5", "1000*sin(pi/6)-500", "sin(pi/4)^2-0.5", "sqrt(sin(pi/6))-sqrt(0.5)", "tan(pi/4)-1"]) expect(calc(zero), zero).toBe(0);
+  });
+
+  it("takes a percentage of anything, and any kind of space", () => {
+    expect(calc("((10+5)*2)% of 80")).toBe(24);
+    expect(calc("10% of 50% of 80")).toBeCloseTo(4, 10);
+    expect(calc("200 - 10% of 50")).toBe(195);
+    expect(calc("2+3\t*4")).toBe(14);
+    expect(calc("constructor(5)+1")).toBeNull();
+  });
+});

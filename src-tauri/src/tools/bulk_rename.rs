@@ -3,7 +3,7 @@
 //! names, then to the final names) so swaps like a<->b and case-only changes
 //! work, and undoable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use regex::{Regex, RegexBuilder};
@@ -85,9 +85,11 @@ fn apply_case(s: &str, case: &str) -> String {
     }
 }
 
-/// Characters Windows refuses in file names (also refused on a Mac for
-/// portability, apart from what macOS itself refuses: '/' and ':').
+/// What's wrong with a new name. Names Windows refuses are refused on a Mac
+/// and Linux too, so a file still opens after it's sent or synced, and there
+/// the message says that this is why, not that this disk can't hold it.
 pub fn name_problem(name: &str) -> Option<String> {
+    let portable = |windows: String, elsewhere: String| if cfg!(windows) { windows } else { format!("Windows can't use {elsewhere}, and Aru keeps to names that work everywhere") };
     if name.trim().is_empty() {
         return Some("The new name is empty".into());
     }
@@ -95,22 +97,88 @@ pub fn name_problem(name: &str) -> Option<String> {
         return Some("That name isn't allowed".into());
     }
     if let Some(c) = name.chars().find(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (*c as u32) < 32) {
-        return Some(format!("Names can't contain {}", if (c as u32) < 32 { "control characters".into() } else { format!("\"{c}\"") }));
+        let what = if (c as u32) < 32 { "control characters".into() } else { format!("\"{c}\"") };
+        let plain = format!("Names can't contain {what}");
+        let here = c == '/' || c == '\0' || (c == ':' && cfg!(target_os = "macos"));
+        return Some(if here { plain } else { portable(plain, format!("{what} in a name")) });
     }
     if name.ends_with(' ') || name.ends_with('.') {
-        return Some("Names can't end with a space or a dot".into());
+        return Some(portable("Names can't end with a space or a dot".into(), "names that end with a space or a dot".into()));
     }
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = ["CON", "PRN", "AUX", "NUL"];
     if reserved.contains(&stem.as_str())
         || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit())
     {
-        return Some(format!("{stem} is a name Windows reserves"));
+        return Some(portable(format!("{stem} is a name Windows reserves"), format!("the name {stem}")));
     }
-    if name.chars().count() > 255 {
-        return Some("The new name is too long".into());
+    if name.encode_utf16().count() > 255 {
+        return Some(TOO_LONG.into());
     }
     None
+}
+
+const TOO_LONG: &str = "The new name is too long";
+
+/// Whether this disk can't hold a name this long. Most on Linux count bytes,
+/// and Chinese takes three a character; others count characters, so it is
+/// asked. (Only for a long name: no disk has a limit under 140 bytes.)
+pub fn too_long(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    if path.file_name().is_some_and(|n| n.len() > 140) && std::fs::symlink_metadata(path).is_err_and(|e| e.raw_os_error() == Some(libc::ENAMETOOLONG)) {
+        return Some(TOO_LONG.into());
+    }
+    let _ = path;
+    None
+}
+
+/// Whether "Old" and "old" are one name in the folder `file` is in. The disk
+/// decides, so it is asked for the file by the same name in the other case.
+fn ignores_case(file: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let other: String = name.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
+        if let (true, Some(it)) = (other != name, id(file)) {
+            return id(&file.with_file_name(other)) == Some(it);
+        }
+    }
+    let _ = file;
+    !cfg!(target_os = "linux")
+}
+
+/// Tells this file from another that has its name later.
+fn identity(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path).ok()?;
+        // Linux gives a deleted file's number to the next one, so when it was made counts too.
+        let made = if cfg!(target_os = "linux") { m.created().ok().and_then(|t| Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())) } else { None };
+        Some(format!("{}:{}:{}", m.dev(), m.ino(), made.unwrap_or_default()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT}};
+        // No access asked for, so an app that has it open doesn't matter; the flag is for folders.
+        let file = std::fs::OpenOptions::new().access_mode(0).custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0).open(path).ok()?;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut i) }.ok()?;
+        Some(format!("{}:{}:{}", i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether something has this name, a link that leads nowhere included.
+fn there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
 }
 
 /// `$1_copy` as people mean it: group 1, then "_copy". The regex crate would
@@ -193,7 +261,9 @@ fn new_name(name: &str, o: &Options, re: Option<&Regex>, index: usize) -> String
         _ => (transform(stem), ext.to_string()),
     };
     stem2 = add_number(stem2, o, &num, false);
-    if ext2.is_empty() { stem2 } else { format!("{stem2}.{ext2}") }
+    // "notes." has no extension, but its dot isn't ours to drop.
+    let dot = ext.is_empty() && name.len() > stem.len();
+    if ext2.is_empty() && !dot { stem2 } else { format!("{stem2}.{ext2}") }
 }
 
 fn add_number(s: String, o: &Options, num: &str, whole: bool) -> String {
@@ -223,18 +293,34 @@ pub fn plan(paths: &[String], o: &Options) -> Result<Vec<PlanItem>, String> {
         let to_name = new_name(&name, o, re.as_ref(), i);
         let to = path.with_file_name(&to_name).to_string_lossy().into_owned();
         let changed = to_name != name;
-        let problem = if changed { name_problem(&to_name) } else { None };
+        let problem = if changed { name_problem(&to_name).or_else(|| too_long(&path.with_file_name(&to_name))) } else { None };
         items.push(PlanItem { from: p.clone(), to, name_from: name, name_to: to_name, changed, problem });
+    }
+    // A file whose folder is renamed in the same go would no longer be where
+    // it is looked for.
+    let folders: HashSet<PathBuf> = items.iter().filter(|i| i.changed && i.problem.is_none()).map(|i| PathBuf::from(&i.from)).collect();
+    for item in items.iter_mut().filter(|i| i.changed && i.problem.is_none()) {
+        if let Some(folder) = Path::new(&item.from).ancestors().skip(1).find(|a| folders.contains(*a)) {
+            item.problem = Some(format!("Its folder {} is renamed too. Rename this one after", folder.file_name().unwrap_or_default().to_string_lossy()));
+        }
     }
     // Two files ending up with the same name, or a new name that is taken by
     // a file that isn't moving.
     let taken = |to: &str| {
         #[cfg(test)]
         tests::LOOKED.set(tests::LOOKED.get() + 1);
-        Path::new(to).exists()
+        there(Path::new(to))
     };
-    // Windows and default macOS volumes ignore case.
-    let keys: Vec<(String, String)> = items.iter().map(|i| (i.from.to_lowercase(), i.to.to_lowercase())).collect();
+    // One look a folder: whether its disk minds the case.
+    let mut minds: HashMap<PathBuf, bool> = HashMap::new();
+    let keys: Vec<(String, String)> = items
+        .iter()
+        .map(|i| {
+            let from = Path::new(&i.from);
+            let ignored = *minds.entry(from.parent().unwrap_or(from).to_path_buf()).or_insert_with(|| ignores_case(from));
+            if ignored { (i.from.to_lowercase(), i.to.to_lowercase()) } else { (i.from.clone(), i.to.clone()) }
+        })
+        .collect();
     // The old names that come free, with how many items hold each.
     let mut sources: HashMap<&str, usize> = HashMap::new();
     for (item, (from, _)) in items.iter().zip(&keys) {
@@ -280,6 +366,9 @@ pub fn plan(paths: &[String], o: &Options) -> Result<Vec<PlanItem>, String> {
 pub struct Done {
     pub from: String,
     pub to: String,
+    /// Which file it is, so Undo doesn't move another that got its name.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -293,19 +382,23 @@ pub struct Outcome {
 /// puts that file back under its old name.
 pub fn apply(items: &[PlanItem]) -> Outcome {
     let todo: Vec<&PlanItem> = items.iter().filter(|i| i.changed && i.problem.is_none()).collect();
-    run(todo.iter().map(|i| (PathBuf::from(&i.from), PathBuf::from(&i.to))).collect())
+    run(todo.iter().map(|i| (PathBuf::from(&i.from), PathBuf::from(&i.to), None)).collect())
 }
 
 /// Undo: the same two-step move in reverse.
 pub fn undo(done: &[Done]) -> Outcome {
-    run(done.iter().map(|d| (PathBuf::from(&d.to), PathBuf::from(&d.from))).collect())
+    run(done.iter().map(|d| (PathBuf::from(&d.to), PathBuf::from(&d.from), d.id.clone())).collect())
 }
 
-fn run(moves: Vec<(PathBuf, PathBuf)>) -> Outcome {
+fn run(moves: Vec<(PathBuf, PathBuf, Option<String>)>) -> Outcome {
     let mut out = Outcome::default();
     let tag = format!(".aru-rename-{:016x}", rand::random::<u64>());
     let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
-    for (k, (from, to)) in moves.into_iter().enumerate() {
+    for (k, (from, to, id)) in moves.into_iter().enumerate() {
+        if id.is_some() && identity(&from).is_some_and(|now| Some(now) != id) {
+            out.failed.push((from.to_string_lossy().into_owned(), "Another file has this name now, so Aru left it alone".into()));
+            continue;
+        }
         let tmp = from.with_file_name(format!("{tag}-{k}.tmp"));
         match std::fs::rename(&from, &tmp) {
             Ok(()) => staged.push((from, tmp, to)),
@@ -314,12 +407,12 @@ fn run(moves: Vec<(PathBuf, PathBuf)>) -> Outcome {
     }
     for (from, tmp, to) in staged {
         // Don't overwrite a file that appeared since the preview.
-        if to.exists() {
+        if there(&to) {
             out.failed.push(put_back(&tmp, &from, "A file with that name is already there".into()));
             continue;
         }
         match std::fs::rename(&tmp, &to) {
-            Ok(()) => out.renamed.push(Done { from: from.to_string_lossy().into_owned(), to: to.to_string_lossy().into_owned() }),
+            Ok(()) => out.renamed.push(Done { from: from.to_string_lossy().into_owned(), to: to.to_string_lossy().into_owned(), id: identity(&to) }),
             Err(e) => {
                 out.failed.push(put_back(&tmp, &from, friendly(&e)));
             }
@@ -331,7 +424,7 @@ fn run(moves: Vec<(PathBuf, PathBuf)>) -> Outcome {
 /// Give a file its old name back after a failed rename. If something else has
 /// that name by now it isn't overwritten, and the message says where the file is.
 fn put_back(tmp: &Path, from: &Path, why: String) -> (String, String) {
-    let back = !from.exists() && std::fs::rename(tmp, from).is_ok();
+    let back = !there(from) && std::fs::rename(tmp, from).is_ok();
     let why = if back { why } else { format!("{why}. Your file is safe, but is now called {}", tmp.file_name().unwrap_or_default().to_string_lossy()) };
     (from.to_string_lossy().into_owned(), why)
 }
@@ -350,9 +443,13 @@ pub fn friendly(e: &std::io::Error) -> String {
     }
 }
 
-/// Files inside folders, for "rename everything in this folder".
-pub fn expand(paths: &[String], into_folders: bool) -> Vec<String> {
-    let mut out = Vec::new();
+/// The most files looked at in one go.
+const MOST: usize = 5000;
+
+/// Files inside folders, for "rename everything in this folder", and how many
+/// were left out because there are too many.
+pub fn expand(paths: &[String], into_folders: bool) -> (Vec<String>, usize) {
+    let (mut out, mut left_out) = (Vec::new(), 0);
     for p in paths {
         let path = Path::new(p);
         if into_folders && path.is_dir() {
@@ -367,12 +464,16 @@ pub fn expand(paths: &[String], into_folders: bool) -> Vec<String> {
         } else {
             out.push(p.clone());
         }
-        if out.len() >= 5000 {
-            out.truncate(5000);
-            break;
-        }
+        left_out += out.len().saturating_sub(MOST);
+        out.truncate(MOST);
     }
-    out
+    (out, left_out)
+}
+
+#[derive(Serialize)]
+struct Preview {
+    items: Vec<PlanItem>,
+    left_out: usize,
 }
 
 // ------------------------------------------------------------------ UI calls
@@ -397,11 +498,14 @@ pub fn call(_app: &tauri::AppHandle, action: &str, args: serde_json::Value) -> R
             let paths: Vec<String> = arg(&args, "paths")?;
             let opts: Options = arg(&args, "opts")?;
             let into: bool = arg::<Option<bool>>(&args, "into_folders")?.unwrap_or(false);
-            let items = plan(&expand(&paths, into), &opts)?;
+            let (files, left_out) = expand(&paths, into);
+            let items = plan(&files, &opts)?;
             if action == "preview" {
-                json(items)
+                json(Preview { items, left_out })
             } else {
-                // Planned again here so what's renamed is exactly what the rules say now.
+                // The page sends the files it showed, never a folder to look
+                // through again: a file that arrived since isn't renamed.
+                // Planned again to see what is there now.
                 json(apply(&items))
             }
         }
@@ -479,6 +583,96 @@ mod tests {
         assert!(name_problem("").is_some());
         assert!(name_problem("ok name (1).txt").is_none());
         assert!(name_problem("COMMA.txt").is_none());
+    }
+
+    fn scratch(name: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aru-rename-{name}-{:016x}", rand::random::<u64>()));
+        for f in files {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        dir
+    }
+
+    fn to_new() -> Options {
+        Options { find: "Old".into(), replace: "New".into(), match_case: true, ..o() }
+    }
+
+    #[test]
+    fn a_name_only_windows_refuses_says_so() {
+        for name in ["CON.txt", "aux.md", "a?b", "end."] {
+            assert!(name_problem(name).unwrap().contains("Windows") || cfg!(windows), "{name}");
+        }
+        assert_eq!(name_problem("a/b").as_deref(), Some("Names can't contain \"/\""));
+    }
+
+    #[test]
+    fn a_final_dot_stays() {
+        assert_eq!(name_for("foo.", &o(), 0).unwrap(), "foo.");
+        assert!(!plan(&["/nowhere/foo.".into()], &o()).unwrap()[0].changed);
+        assert_eq!(name_for("a.txt", &Options { find: "txt".into(), scope: "ext".into(), ..o() }, 0).unwrap(), "a");
+    }
+
+    #[test]
+    fn a_folder_and_its_file_are_not_renamed_in_one_go() {
+        let dir = scratch("nested", &["Old/Old.txt", "Old/keep.txt"]);
+        let s = |p: &str| dir.join(p).to_string_lossy().into_owned();
+        let items = plan(&[s("Old"), s("Old/Old.txt"), s("Old/keep.txt")], &to_new()).unwrap();
+        assert_eq!((items[0].problem.is_none(), items[2].problem.is_none()), (true, true));
+        assert!(items[1].problem.as_deref().unwrap().contains("folder Old"), "{:?}", items[1].problem);
+        assert!(apply(&items).failed.is_empty());
+        assert!(dir.join("New/Old.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_case_of_a_name_counts_where_the_disk_minds_it() {
+        let dir = scratch("case", &["OldA", "Olda", "x.txt", "X.txt"]);
+        let s = |p: &str| dir.join(p).to_string_lossy().into_owned();
+        let items = plan(&[s("OldA"), s("Olda")], &to_new()).unwrap();
+        assert!(items.iter().all(|i| i.problem.is_none()), "{items:?}");
+        assert_eq!(apply(&items).renamed.len(), 2);
+        assert!(dir.join("NewA").exists() && dir.join("Newa").exists());
+        // X.txt is another file here, so x.txt can't have its name.
+        let items = plan(&[s("x.txt")], &Options { case: "upper".into(), ..o() }).unwrap();
+        assert!(items[0].problem.as_deref().unwrap().contains("already"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_too_long_for_the_disk_is_seen_first() {
+        let dir = scratch("long", &["a"]);
+        let to = |n: usize| plan(&[dir.join("a").to_string_lossy().into_owned()], &Options { find: "a".into(), replace: "\u{65e5}".repeat(n), ..o() }).unwrap().remove(0);
+        assert_eq!(to(100).problem.as_deref(), Some(TOO_LONG));
+        assert_eq!(to(80).problem, None);
+        assert_eq!(name_problem(&"a".repeat(256)).as_deref(), Some(TOO_LONG));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_leaves_another_file_with_that_name_alone() {
+        let dir = scratch("undo", &["Old1.txt", "Old2.txt"]);
+        let paths: Vec<String> = ["Old1.txt", "Old2.txt"].iter().map(|f| dir.join(f).to_string_lossy().into_owned()).collect();
+        let done = apply(&plan(&paths, &to_new()).unwrap()).renamed;
+        assert_eq!(done.len(), 2);
+        std::fs::rename(dir.join("New1.txt"), dir.join("moved.txt")).unwrap();
+        std::fs::write(dir.join("New1.txt"), "another").unwrap();
+        let back = undo(&done);
+        assert_eq!((back.renamed.len(), back.failed.len()), (1, 1));
+        assert!(back.failed[0].1.contains("Another file"));
+        assert_eq!(std::fs::read_to_string(dir.join("New1.txt")).unwrap(), "another");
+        assert!(dir.join("Old2.txt").exists() && !dir.join("Old1.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_how_many_files_are_left_out() {
+        let paths: Vec<String> = (0..MOST + 3).map(|i| format!("/nowhere/{i}")).collect();
+        let (files, left_out) = expand(&paths, true);
+        assert_eq!((files.len(), left_out), (MOST, 3));
+        assert_eq!(expand(&paths[..MOST], false).1, 0);
     }
 
     #[test]

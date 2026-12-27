@@ -1,7 +1,7 @@
 import { Retry } from "../ui/Retry";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { findNote, linkedNote, renderNote, toggleTask } from "../lib/note";
+import { findNote, isPathLink, linkedNote, renderNote, toggleTask } from "../lib/note";
 import { ChevronRight, Eye, FileText, Folder, FolderMinus, FolderOpen, FolderPlus, PenLine, Plus, Search } from "../ui/icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errText, type VaultNode } from "../lib/api";
@@ -465,7 +465,7 @@ function Editor({
             const href = a.getAttribute("href") ?? "";
             const name = linkedNote(href);
             if (name) {
-              const to = findNote(allNotes(files), name);
+              const to = findNote(allNotes(files), name, isPathLink(href) ? rel : undefined);
               if (to) onPick(to);
               else setErr(`There's no note called "${name}" in this vault yet.`);
               return;

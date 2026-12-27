@@ -94,23 +94,30 @@ pub fn with_borders(target: &Rect, outer: &Rect, visible: &Rect) -> Rect {
     Rect { x: target.x - l, y: target.y - t, w: target.w + l + r, h: target.h + t + b }
 }
 
-/// Which screen holds the most of a rect, by index; first screen when none.
+/// Which screen holds the most of a rect, by index; the nearest when none
+/// has any of it.
 pub fn best_screen(r: &Rect, screens: &[Rect]) -> usize {
-    let overlap = |s: &Rect| {
-        let w = (r.right().min(s.right()) - r.x.max(s.x)).max(0) as i64;
-        let h = (r.bottom().min(s.bottom()) - r.y.max(s.y)).max(0) as i64;
-        w * h
+    let away = |s: &Rect| {
+        let dx = (s.x - r.right()).max(r.x - s.right()).max(0) as i64;
+        let dy = (s.y - r.bottom()).max(r.y - s.bottom()).max(0) as i64;
+        dx * dx + dy * dy
     };
-    let mut best = 0;
-    let mut most = -1i64;
-    for (i, s) in screens.iter().enumerate() {
-        let o = overlap(s);
-        if o > most {
-            most = o;
-            best = i;
-        }
-    }
-    best
+    let area = |s: &Rect| shared(r, s).map_or(0, |(w, h)| w as i64 * h as i64);
+    (0..screens.len()).min_by_key(|i| (-area(&screens[*i]), away(&screens[*i]))).unwrap_or(0)
+}
+
+/// The width and height two rects have in common.
+fn shared(a: &Rect, b: &Rect) -> Option<(i32, i32)> {
+    let (w, h) = (a.right().min(b.right()) - a.x.max(b.x), a.bottom().min(b.bottom()) - a.y.max(b.y));
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Did a window end up where it was sent? `asked` is whether the system took
+/// both the place and the size; else what it's like now has to be right.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn landed(asked: bool, now: Option<Rect>, want: &Rect) -> bool {
+    let near = |a: i32, b: i32| (a - b).abs() <= 2;
+    asked || now.is_some_and(|n| near(n.x, want.x) && near(n.y, want.y) && near(n.w, want.w) && near(n.h, want.h))
 }
 
 /// Put a saved window rect back on screen: when the screen it was on is gone,
@@ -120,8 +127,9 @@ pub fn fit_rect(r: &Rect, screens: &[Rect]) -> Rect {
         return *r;
     }
     let s = screens[best_screen(r, screens)];
-    let visible = r.right().min(s.right()) - r.x.max(s.x) > 80 && r.bottom().min(s.bottom()) - r.y.max(s.y) > 40;
-    if visible {
+    // Enough of its title bar to take hold of, on whichever screen.
+    let title = Rect { h: r.h.min(30), ..*r };
+    if screens.iter().filter_map(|s| shared(&title, s)).any(|(w, h)| w > 80 && h > 4) {
         return *r;
     }
     let w = r.w.min(s.w);
@@ -200,6 +208,24 @@ mod tests {
         assert_eq!(fit_rect(&gone, &screens), Rect { x: 560, y: 220, w: 800, h: 600 });
         let huge = Rect { x: 4000, y: 0, w: 3000, h: 2000 };
         assert_eq!(fit_rect(&huge, &screens), Rect { x: 0, y: 0, w: 1920, h: 1040 });
+    }
+
+    #[test]
+    fn a_title_bar_can_be_reached() {
+        let s = |x| Rect { x, y: 0, w: 1000, h: 800 };
+        assert_eq!(fit_rect(&Rect { x: 2010, y: 0, w: 400, h: 400 }, &[s(0), s(1000)]), Rect { x: 1300, y: 200, w: 400, h: 400 }, "the nearest screen");
+        assert_eq!(fit_rect(&Rect { x: 900, y: -350, w: 400, h: 400 }, &[s(0)]), Rect { x: 300, y: 200, w: 400, h: 400 }, "only its foot was there");
+        let low = Rect { x: 100, y: 760, w: 400, h: 400 };
+        assert_eq!(fit_rect(&low, &[s(0)]), low);
+        let between = Rect { x: 100, y: 780, w: 400, h: 400 };
+        assert_eq!(fit_rect(&between, &[s(0), Rect { x: 0, y: 800, w: 1000, h: 800 }]), between, "its title is on the screen above");
+    }
+
+    #[test]
+    fn a_window_that_only_half_moved_didnt() {
+        let want = Rect { x: 10, y: 10, w: 500, h: 400 };
+        assert!(landed(true, None, &want) && landed(false, Some(Rect { x: 11, ..want }), &want));
+        assert!(!landed(false, Some(Rect { x: 300, ..want }), &want) && !landed(false, None, &want));
     }
 
     #[test]

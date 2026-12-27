@@ -208,12 +208,13 @@ pub fn starts_with(w: &Win, entries: &[DesktopEntry]) -> Option<(String, PathBuf
 fn entry_for<'a>(w: &Win, entries: &'a [DesktopEntry]) -> Option<&'a DesktopEntry> {
     let same = |a: &str, b: &str| !b.is_empty() && a.eq_ignore_ascii_case(b);
     let stem = |e: &DesktopEntry| e.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    // Surest first: the file is named after the window, then what else the
-    // app goes by, then the program.
+    // Surest first: the app says what its windows are called, the file is
+    // named after the window, then what else the app goes by, then the program.
     let [inst, class] = &w.class;
     entries
         .iter()
-        .find(|e| same(&stem(e), class) || same(&stem(e), inst))
+        .find(|e| e.wm_class.as_ref().is_some_and(|c| same(c, class) || same(c, inst)))
+        .or_else(|| entries.iter().find(|e| same(&stem(e), class) || same(&stem(e), inst)))
         .or_else(|| entries.iter().find(|e| e.also.iter().any(|n| same(n, class) || same(n, inst)) || same(&e.name, class)))
         .or_else(|| entries.iter().find(|e| e.also.iter().any(|n| same(n, &w.app))))
 }
@@ -239,13 +240,15 @@ mod tests {
 
     #[test]
     fn a_window_finds_its_menu_entry() {
-        let e = |file: &str, name: &str, also: &[&str]| DesktopEntry { path: format!("/usr/share/applications/{file}.desktop").into(), name: name.into(), icon: None, exec: None, also: also.iter().map(|s| s.to_string()).collect() };
+        let e = |file: &str, name: &str, also: &[&str]| DesktopEntry { path: format!("/usr/share/applications/{file}.desktop").into(), name: name.into(), icon: None, exec: None, also: also.iter().map(|s| s.to_string()).collect(), wm_class: None };
         let all = [e("org.gnome.Nautilus", "Files", &["Nautilus", "nautilus"]), e("firefox", "Firefox", &["firefox"]), e("com.spotify.Client", "Spotify", &["Client"])];
         let name = |w: Win| entry_for(&w, &all).map(|e| e.name.clone());
         assert_eq!(name(win("nautilus", "org.gnome.Nautilus", "org.gnome.Nautilus")).as_deref(), Some("Files"));
         assert_eq!(name(win("firefox-bin", "Navigator", "firefox")).as_deref(), Some("Firefox"));
         assert_eq!(name(win("spotify", "spotify", "Spotify")).as_deref(), Some("Spotify"));
         assert_eq!(name(win("xterm", "", "")), None);
+        let ide = [DesktopEntry { wm_class: Some("ExampleWindow".into()), ..e("org.example.IDE", "Example IDE", &["IDE"]) }];
+        assert!(entry_for(&win("electron", "ExampleWindow", "ExampleWindow"), &ide).is_some(), "it says so itself");
     }
 
     #[test]

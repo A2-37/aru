@@ -79,7 +79,7 @@ const cards = (folder: string) =>
 
 function preview(path: string) {
   const [name, kind, size, text] = FOLDER.find((f) => f[0] === base(path)) ?? [base(path), /\.\w+$/.test(path) ? "text" : "folder", 2100, "Goa, 14 to 18 December\nBook the ferry\nSunscreen!"];
-  const p = { path, name, kind: kind as string, mime: "text/plain", lang: "", size, modified_ms: NOW - 2 * DAY, created_ms: NOW - 9 * DAY, readonly: false, hidden: false, text: text ?? null, truncated: false, data: null, width: null, height: null, rows: null, entries: null, item_count: null, hex: null, note: null } as Record<string, unknown>;
+  const p = { path, name, kind: kind as string, mime: "text/plain", lang: "", size, modified_ms: NOW - 2 * DAY, created_ms: NOW - 9 * DAY, readonly: false, hidden: false, text: text ?? null, truncated: false, data: null, width: null, height: null, rows: null, more_rows: false, entries: null, item_count: null, hex: null, note: null } as Record<string, unknown>;
   if (kind === "folder") Object.assign(p, { entries: cards(path).map(({ name, path, dir, size, modified_ms }) => ({ name, path, dir, size, modified_ms })), item_count: FOLDER.length, text: null });
   if (kind === "csv") p.rows = String(text).split("\n").map((l) => l.split(","));
   if (kind === "image" || kind === "svg") Object.assign(p, { kind: "svg", text: decodeURIComponent(svg("#f2a65a", "#3b5b92").split(",").slice(1).join(",")), width: 220, height: 160 });
@@ -259,10 +259,10 @@ export function toolAnswers(settings: Record<string, string>): Answers {
     "mouse-helpers:crop-make": () => null,
     "mouse-helpers:close": () => null,
 
-    "bulk-rename:preview": renamePlan,
+    "bulk-rename:preview": (a) => ({ items: renamePlan(a), left_out: 0 }),
     "bulk-rename:apply": (a) => ({ renamed: renamePlan(a).filter((p) => p.changed && !p.problem).map(({ from, to }) => ({ from, to })), failed: [] }),
     "bulk-rename:undo": ({ done }) => ({ renamed: done.map((d: any) => ({ from: d.to, to: d.from })), failed: [] }),
-    "file-in-use:find": () => ({ holders: HOLDERS.map((h) => ({ ...h })), checked: 5, truncated: false }),
+    "file-in-use:find": () => ({ holders: HOLDERS.map((h) => ({ ...h })), checked: 5, truncated: false, cut: false, partial: null }),
     "file-in-use:end": ({ pids }) => {
       const before = HOLDERS.length;
       for (const pid of pids) HOLDERS.splice(HOLDERS.findIndex((h) => h.pid === pid), 1);

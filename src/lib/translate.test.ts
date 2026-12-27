@@ -41,3 +41,19 @@ describe("translate links", () => {
     expect(new Set(LANGS.map((l) => l.code)).size).toBe(LANGS.length);
   });
 });
+
+describe("what is an instruction and what is text", () => {
+  const ask = (s: string) => {
+    const r = parseTranslate(s, false)!;
+    return [r.text, r.to.code, r.from?.code ?? null];
+  };
+  it("sends only the text", () => {
+    expect(ask("translate 'don't stop' to french")).toEqual(["don't stop", "fr", null]);
+    expect(ask("translate 'a' and 'b' to french")).toEqual(["'a' and 'b'", "fr", null]);
+    expect(ask("translate to Chinese Simplified: hello")).toEqual(["hello", "zh-CN", null]);
+    expect(ask("translate to traditional chinese hello")).toEqual(["hello", "zh-TW", null]);
+    expect(ask("translate to hindi:hello")).toEqual(["hello", "hi", null]);
+    expect(ask("translate bonjour to english from french")).toEqual(["bonjour", "en", "fr"]);
+    expect(ask("translate bonjour from french to english")).toEqual(["bonjour", "en", "fr"]);
+  });
+});

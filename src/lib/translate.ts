@@ -35,8 +35,8 @@ export const LANGS: Lang[] = [
   { code: "ru", name: "Russian" },
   { code: "ja", name: "Japanese" },
   { code: "ko", name: "Korean" },
-  { code: "zh-CN", name: "Chinese", words: ["mandarin", "chinese simplified"] },
-  { code: "zh-TW", name: "Chinese (Traditional)", words: ["traditional chinese", "taiwanese"] },
+  { code: "zh-CN", name: "Chinese", words: ["mandarin", "chinese simplified", "simplified chinese", "chinese (simplified)"] },
+  { code: "zh-TW", name: "Chinese (Traditional)", words: ["traditional chinese", "chinese traditional", "taiwanese"] },
   { code: "ar", name: "Arabic" },
   { code: "fa", name: "Persian", words: ["farsi"] },
   { code: "tr", name: "Turkish" },
@@ -78,9 +78,22 @@ function stripQuotes(s: string): string {
   for (const [open, close] of [["\"", "\""], ["'", "'"], ["“", "”"]] as const) {
     if (!s.startsWith(open) || !s.endsWith(close) || s.length <= open.length + close.length) continue;
     const inner = s.slice(open.length, s.length - close.length);
-    if (!inner.includes(open) && !inner.includes(close)) return inner;
+    // The apostrophe in "don't" is not a quote.
+    const rest = inner.replace(/(?<=\p{L})'(?=\p{L})/gu, "");
+    if (!rest.includes(open) && !rest.includes(close)) return inner;
   }
   return s;
+}
+
+/** "to hindi: hello", "to hindi hello", "to chinese simplified hello": the language and the text. */
+function leading(body: string): { to: Lang; text: string } | null {
+  const shapes = [/^(?:to|into)\s+([^:]{1,40}?)\s*:\s*(.+)$/is, /^(?:to|into)\s+(\S+\s+\S+)\s+(.+)$/is, /^(?:to|into)\s+(\S+)\s+(.+)$/is];
+  for (const shape of shapes) {
+    const m = shape.exec(body);
+    const to = m && langOf(m[1]);
+    if (to) return { to, text: m[2].trim() };
+  }
+  return null;
 }
 
 /** "translate good morning to tamil", "tr thank you into hindi",
@@ -93,29 +106,27 @@ export function parseTranslate(src: string, typing = true): TranslateAsk | null 
   let to: Lang | null = null;
   let from: Lang | null = null;
   // "translate to hindi: hello" comes first: the text may itself end in "in english".
-  const lead = /^(?:to|into)\s+([^\s:]+)\s*:?\s+(.+)$/is.exec(body);
-  const leadLang = lead ? langOf(lead[1]) : null;
-  if (lead && leadLang) {
-    to = leadLang;
-    body = lead[2].trim();
-  } else {
-    // The last "to <language>" wins: "translate I want to go to tamil".
+  const lead = leading(body);
+  // The last "to <language>" wins: "translate I want to go to tamil".
+  const takeTo = () => {
     const tail = /^(.*)\s+(?:to|into|in)\s+(\S[^\n\r]*?)\s*$/i.exec(body);
-    if (tail) {
-      to = langOf(tail[2], typing);
-      if (to) body = tail[1].trim();
-    }
-  }
-  const src2 = /^(.*)\s+from\s+(\S.*?)\s*$/is.exec(body);
-  if (src2) {
-    const f = langOf(src2[2]);
-    if (f) {
-      from = f;
-      body = src2[1].trim();
-    }
-  }
+    to = tail && langOf(tail[2], typing);
+    if (tail && to) body = tail[1].trim();
+  };
+  const takeFrom = () => {
+    const tail = /^(.*)\s+from\s+(\S.*?)\s*$/is.exec(body);
+    from = tail && langOf(tail[2]);
+    if (tail && from) body = tail[1].trim();
+  };
+  if (lead) {
+    to = lead.to;
+    body = lead.text;
+  } else takeTo();
+  takeFrom();
+  // "to english from french" has them the other way round.
+  if (!to && from) takeTo();
   body = stripQuotes(body).trim();
   if (!body || body.length > 2000) return null;
-  to ??= langOf("en");
-  return { text: body, to: to!, from, url: translateUrl(body, to!, from) };
+  const target = to ?? langOf("en")!;
+  return { text: body, to: target, from, url: translateUrl(body, target, from) };
 }

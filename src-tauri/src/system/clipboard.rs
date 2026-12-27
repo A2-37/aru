@@ -6,42 +6,40 @@ use serde::Serialize;
 
 const TRACKING: &[&str] = &[
     "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "mc_cid", "mc_eid", "igshid",
-    "igsh", "si", "ref_src", "ref_url", "_hsenc", "_hsmi", "mkt_tok", "yclid", "twclid",
-    "ttclid", "s_cid", "feature", "pp",
+    "igsh", "ref_src", "ref_url", "_hsenc", "_hsmi", "mkt_tok", "yclid", "twclid",
+    "ttclid", "s_cid",
+];
+/// Too short to belong to one site, so only these sites' links lose them.
+const TRACKING_AT: &[(&str, &[&str])] = &[
+    ("si", &["youtube.com", "youtube-nocookie.com", "youtu.be", "spotify.com", "spotify.link"]),
+    ("feature", &["youtube.com", "youtube-nocookie.com", "youtu.be"]),
+    ("pp", &["youtube.com", "youtube-nocookie.com", "youtu.be"]),
 ];
 
 /// Returns the cleaned URL when `text` is a single http(s) URL carrying
 /// tracking parameters; `None` otherwise (including when nothing changes).
+/// Everything else in it stays exactly as it was written.
 pub fn clean_url(text: &str) -> Option<String> {
     let t = text.trim();
-    if t.contains(char::is_whitespace) || !(t.starts_with("http://") || t.starts_with("https://")) {
+    if t.contains(char::is_whitespace) {
         return None;
     }
-    let mut u = url::Url::parse(t).ok()?;
-    let host = u.host_str().unwrap_or("").to_lowercase();
-    let keep: Vec<(String, String)> = u
-        .query_pairs()
-        .filter(|(k, _)| {
-            let k = k.to_lowercase();
-            // YouTube uses `si`/`pp`/`feature` for tracking but `v`/`t`/`list` matter.
-            let yt_only = matches!(k.as_str(), "feature" | "pp");
-            if yt_only && !(host.contains("youtube.") || host == "youtu.be") {
-                return true;
-            }
-            !(k.starts_with("utm_") || TRACKING.contains(&k.as_str()))
-        })
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    let before = u.query_pairs().count();
-    if keep.len() == before {
+    let u = url::Url::parse(t).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let host = u.host_str()?.trim_end_matches('.');
+    let at = |site: &str| host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+    let tracks = |field: &str| {
+        let Some((k, _)) = url::form_urlencoded::parse(field.as_bytes()).next() else { return false };
+        let k = k.to_lowercase();
+        k.starts_with("utm_") || TRACKING.contains(&k.as_str()) || TRACKING_AT.iter().any(|(name, sites)| *name == k && sites.iter().any(|s| at(s)))
+    };
+    let (link, after) = t.split_at(t.find('#').unwrap_or(t.len()));
+    let (page, query) = link.split_once('?')?;
+    let keep: Vec<&str> = query.split('&').filter(|f| !tracks(f)).collect();
+    let keep = keep.join("&");
+    if keep.len() == query.len() {
         return None;
     }
-    if keep.is_empty() {
-        u.set_query(None);
-    } else {
-        u.query_pairs_mut().clear().extend_pairs(keep);
-    }
-    Some(u.to_string())
+    Some(if keep.is_empty() { format!("{page}{after}") } else { format!("{page}?{keep}{after}") })
 }
 
 #[derive(Serialize)]
@@ -375,6 +373,26 @@ mod tests {
         assert_eq!(clean_url("see https://x.com?utm_source=1 now"), None);
         // `feature` only counts as tracking on YouTube.
         assert_eq!(clean_url("https://docs.rs/?feature=x"), None);
+        // Only on the sites that track with them, not ones that look alike.
+        assert_eq!(clean_url("https://notyoutube.example/?feature=editor"), None);
+        assert_eq!(clean_url("https://youtube.com.example/?si=a"), None);
+        assert_eq!(clean_url("https://example.org/?si=metric"), None);
+        assert_eq!(clean_url("https://open.spotify.com/track/1?si=a").as_deref(), Some("https://open.spotify.com/track/1"));
+        assert_eq!(clean_url("https://music.youtube.com/watch?v=1&feature=share#t=3").as_deref(), Some("https://music.youtube.com/watch?v=1#t=3"));
+    }
+
+    #[test]
+    fn a_cleaned_link_keeps_the_rest_as_it_was() {
+        for (dirty, clean) in [
+            ("https://example.org/?flag&utm_source=news", "https://example.org/?flag"),
+            ("https://example.org/?q=%FF&utm_source=x", "https://example.org/?q=%FF"),
+            ("https://example.org/?a=b%20c+d&fbclid=1&e=~#top?utm_x=1", "https://example.org/?a=b%20c+d&e=~#top?utm_x=1"),
+            ("HTTPS://example.org/?utm_source=test", "HTTPS://example.org/"),
+            ("https://example.org/?%75tm_source=test&a=1", "https://example.org/?a=1"),
+        ] {
+            assert_eq!(clean_url(dirty).as_deref(), Some(clean));
+        }
+        assert_eq!(clean_url("ftp://example.org/?utm_source=x"), None);
     }
 
     #[test]

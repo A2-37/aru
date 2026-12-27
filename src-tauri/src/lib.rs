@@ -407,6 +407,8 @@ fn after_start(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         life::guarded(|| db_copy::start(&app));
         life::guarded(|| tools::start(&app));
+        #[cfg(target_os = "linux")]
+        life::guarded(|| follow_window_manager(&app));
         life::guarded(|| agents::start(&app));
         life::guarded(|| system::levels::start(&app));
         life::guarded(|| system::devices::start(&app));
@@ -452,11 +454,30 @@ fn no_room_for_the_notch(app: &tauri::AppHandle) {
     app.dialog().message(text).title("Aru can't show its notch").kind(MessageDialogKind::Warning).show(|_| {});
 }
 
+/// The window tools follow what the window manager allows, also when it
+/// starts after Aru or takes another's place.
+#[cfg(target_os = "linux")]
+fn follow_window_manager(app: &tauri::AppHandle) {
+    let app = app.clone();
+    system::x11::watch_can(move || {
+        for page in app.webview_windows().values() {
+            let _ = page.eval(system::x11::page_update());
+        }
+        tools::wk::zones::reload_keys(&app);
+        tools::window_hopper::start(&app);
+    });
+}
+
 /// Tells the pages which tools this desktop can run (Linux only).
 fn this_desktop() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let b = tauri::plugin::Builder::<tauri::Wry>::new("this-desktop");
     #[cfg(target_os = "linux")]
-    let b = b.js_init_script(system::x11::page_script());
+    let b = b.js_init_script(system::x11::page_script()).on_page_load(|page, load| {
+        // It may have changed since Aru started.
+        if load.event() == tauri::webview::PageLoadEvent::Finished {
+            let _ = page.eval(system::x11::page_update());
+        }
+    });
     b.build()
 }
 

@@ -71,8 +71,17 @@ pub fn parse_hotkey(s: &str) -> Option<Hotkey> {
 }
 
 /// Names that are clutter in a launcher: uninstallers, readmes, help files.
+/// Windows' Start menu lists documents and links with the apps. The others
+/// list only apps, and one can well be called "License Manager".
 pub fn is_clutter(name: &str) -> bool {
+    clutter(name, cfg!(windows))
+}
+
+fn clutter(name: &str, documents_too: bool) -> bool {
     let n = name.to_lowercase();
+    if !documents_too {
+        return n.starts_with("uninstall") || ["readme", "read me", "release notes"].iter().any(|w| n.ends_with(w));
+    }
     ["uninstall", "readme", "read me", "release notes", "license", "documentation", "help file", "website", "on the web"]
         .iter()
         .any(|w| n.contains(w))
@@ -470,14 +479,13 @@ mod imp {
             }
             None => {}
         }
+        #[cfg(target_os = "linux")]
+        let want = got.clone().or_else(|| tries.first().map(|t| t.to_string()));
+        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = got;
         // GNOME on Wayland only passes keys to an X11 app while it has the
         // focus, so the shortcut also goes in GNOME's own custom shortcuts.
         #[cfg(target_os = "linux")]
-        {
-            let want = got.clone().or_else(|| tries.first().map(|t| t.to_string()));
-            std::thread::spawn(move || super::linux_apps::sync_gnome_shortcut(want.as_deref()));
-        }
-        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = got;
+        super::linux_apps::keep_gnome_shortcut(want);
     }
 
     pub fn hotkey_loop(app: &AppHandle) {
@@ -606,10 +614,17 @@ mod wayland_keys {
 /// itself (Sway, Hyprland and others on Wayland).
 pub fn command_to_bind() -> Option<String> {
     #[cfg(target_os = "linux")]
-    if linux_apps::own_keys_wayland() && active_hotkey().is_none() {
+    if (linux_apps::own_keys_wayland() || linux_apps::gnome_refused()) && active_hotkey().is_none() {
         return Some(linux_apps::command_bar_command());
     }
     None
+}
+
+/// A real app, not a file or a leftover folder with an app's name. (Apps from
+/// the iPhone keep theirs one folder further in.)
+#[cfg(any(target_os = "macos", test))]
+fn is_bundle(path: &std::path::Path) -> bool {
+    path.join("Contents/Info.plist").is_file() || path.join("WrappedBundle").exists()
 }
 
 #[cfg(target_os = "macos")]
@@ -642,7 +657,9 @@ mod mac_apps {
                 continue;
             }
             if let Some(stem) = name.strip_suffix(".app") {
-                out.push(app(stem, &p, lang));
+                if is_bundle(&p) {
+                    out.push(app(stem, &p, lang));
+                }
             } else if depth > 0 && p.is_dir() {
                 bundles_in(&p, depth - 1, lang, out);
             }
@@ -678,6 +695,7 @@ mod linux_apps {
     use super::imp::APP;
     use super::*;
     use crate::system::linux;
+    use std::sync::atomic::AtomicBool;
 
     pub fn list_apps() -> Vec<App> {
         linux::desktop_entries().into_iter().map(|e| App::new(e.name, e.path.to_string_lossy().to_string()).also(e.also)).collect()
@@ -728,7 +746,19 @@ mod linux_apps {
 
     pub fn command_bar_command() -> String {
         let exe = std::env::var("APPIMAGE").ok().or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string())).unwrap_or_else(|| "aru".into());
-        format!("'{exe}' --command-bar")
+        run_line(&exe)
+    }
+
+    /// As a shell reads it: a quote in the path ends the quoted part, stands
+    /// by itself and starts the next.
+    pub(super) fn run_line(exe: &str) -> String {
+        format!("'{}' --command-bar", exe.replace('\'', r"'\''"))
+    }
+
+    /// Text as gsettings reads a value. It adds the quotes itself only where
+    /// the text doesn't begin with one, as a command in quotes does.
+    pub(super) fn gvariant(text: &str) -> String {
+        format!("'{}'", text.replace('\\', r"\\").replace('\'', r"\'"))
     }
 
     /// GNOME on Wayland has Alt+Space for its window menu, as it comes.
@@ -738,31 +768,67 @@ mod linux_apps {
                 .is_ok_and(|keys| keys.to_lowercase().contains("'<alt>space'"))
     }
 
-    /// Add, update or remove Aru's entry in GNOME's custom shortcuts (which
-    /// runs `aru --command-bar`; the running Aru opens the bar). Only on
-    /// GNOME under Wayland; elsewhere the X11 shortcut works by itself.
-    pub fn sync_gnome_shortcut(hotkey: Option<&str>) {
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+
+    /// GNOME didn't take the shortcut, so it has to be set by hand.
+    pub fn gnome_refused() -> bool {
+        REFUSED.load(Ordering::SeqCst)
+    }
+
+    /// Bring GNOME's own custom shortcuts in line with the setting, off the
+    /// main thread. One change at a time, and only the newest: they'd mix up
+    /// or end with an older one.
+    pub fn keep_gnome_shortcut(want: Option<String>) {
+        static TURN: Mutex<()> = Mutex::new(());
+        static NEWEST: AtomicU32 = AtomicU32::new(0);
         if !gnome_wayland() {
             return;
         }
-        let Ok(list) = linux::run("gsettings", &["get", KEYS, "custom-keybindings"]) else { return };
+        let mine = NEWEST.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::spawn(move || {
+            let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            if NEWEST.load(Ordering::SeqCst) != mine {
+                return;
+            }
+            let done = sync_gnome_shortcut(want.as_deref(), |args| linux::run("gsettings", args));
+            if NEWEST.load(Ordering::SeqCst) != mine {
+                return;
+            }
+            REFUSED.store(done.is_err(), Ordering::SeqCst);
+            let works = match done {
+                Ok(()) => want,
+                Err(e) => {
+                    crate::life::log(&format!("command bar shortcut: GNOME didn't take it: {e}"));
+                    None
+                }
+            };
+            *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = works;
+        });
+    }
+
+    /// Add, update or remove Aru's entry in GNOME's custom shortcuts (which
+    /// runs `aru --command-bar`; the running Aru opens the bar). Only on
+    /// GNOME under Wayland; elsewhere the X11 shortcut works by itself.
+    pub(super) fn sync_gnome_shortcut(hotkey: Option<&str>, gsettings: impl Fn(&[&str]) -> Result<String, String>) -> Result<(), String> {
+        let list = gsettings(&["get", KEYS, "custom-keybindings"])?;
         let mut paths: Vec<String> = list.split('\'').filter(|p| p.starts_with('/')).map(str::to_string).collect();
         let had = paths.iter().any(|p| p == PATH);
         let schema = format!("{KEYS}.custom-keybinding:{PATH}");
         match hotkey.and_then(gnome_accel) {
             Some(accel) => {
-                let _ = linux::run("gsettings", &["set", &schema, "name", "Aru command bar"]);
-                let _ = linux::run("gsettings", &["set", &schema, "command", &command_bar_command()]);
-                let _ = linux::run("gsettings", &["set", &schema, "binding", &accel]);
-                if !had {
-                    paths.push(PATH.to_string());
+                for (key, value) in [("name", "Aru command bar"), ("command", &command_bar_command()), ("binding", &accel)] {
+                    gsettings(&["set", &schema, key, &gvariant(value)])?;
                 }
+                if had {
+                    return Ok(());
+                }
+                paths.push(PATH.to_string());
             }
             None if had => paths.retain(|p| p != PATH),
-            None => return,
+            None => return Ok(()),
         }
         let value = format!("[{}]", paths.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", "));
-        let _ = linux::run("gsettings", &["set", KEYS, "custom-keybindings", &value]);
+        gsettings(&["set", KEYS, "custom-keybindings", &value]).map(drop)
     }
 }
 
@@ -789,6 +855,44 @@ mod tests {
         assert_eq!(linux_apps::gnome_accel("ctrl+alt+space").as_deref(), Some("<Control><Alt>space"));
         assert_eq!(linux_apps::gnome_accel("off"), None);
         assert_eq!(wayland_keys::qt_key(parse_hotkey("ctrl+alt+space").unwrap()), 0x0C00_0020);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn gnome_shortcut_runs_aru() {
+        use linux_apps::{gvariant, run_line, sync_gnome_shortcut};
+        assert_eq!(run_line("/home/o'neil/Aru"), r"'/home/o'\''neil/Aru' --command-bar");
+        assert_eq!(gvariant(r"'/a\b' x"), r"'\'/a\\b\' x'");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let gnome = |refuse: &'static str| {
+            let asked = &asked;
+            move |a: &[&str]| {
+                asked.borrow_mut().push(a.join(" "));
+                if a[0] == "get" { Ok("['/other/']".into()) } else if a[2] == refuse { Err("no".to_string()) } else { Ok(String::new()) }
+            }
+        };
+        assert_eq!(sync_gnome_shortcut(Some("ctrl+alt+space"), gnome("")), Ok(()));
+        assert!(asked.borrow().last().unwrap().contains("['/other/', '/org/gnome/"));
+        assert!(asked.borrow().iter().any(|a| a.contains(r"command '\'/")), "in quotes of its own");
+        assert_eq!(sync_gnome_shortcut(Some("ctrl+alt+space"), gnome("binding")), Err("no".into()), "a refusal is passed on");
+    }
+
+    #[test]
+    fn only_real_mac_apps() {
+        let d = std::env::temp_dir().join(format!("aru-bundles-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Good.app/Contents")).unwrap();
+        std::fs::write(d.join("Good.app/Contents/Info.plist"), "x").unwrap();
+        std::fs::create_dir_all(d.join("Empty.app")).unwrap();
+        std::fs::write(d.join("File.app"), "x").unwrap();
+        assert!(is_bundle(&d.join("Good.app")) && !is_bundle(&d.join("Empty.app")) && !is_bundle(&d.join("File.app")));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apps_named_like_documents_stay() {
+        assert!(!clutter("License Manager", false) && !clutter("Website Builder", false) && !clutter("Readme Studio", false));
+        assert!(clutter("Uninstall Foo", false) && clutter("Foo Readme", false));
+        assert!(clutter("Foo License", true) && clutter("Foo Website", true));
     }
 
     #[test]

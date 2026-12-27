@@ -15,7 +15,7 @@ use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use tauri::AppHandle;
 
-use super::geom::Rect;
+use super::geom::{self, Rect};
 
 type CFTypeRef = *const c_void;
 
@@ -171,8 +171,42 @@ fn set_frame(win: CFTypeRef, r: &Rect) -> bool {
         let _ = AXUIElementSetAttributeValue(win, cfstr("AXSize").0, sv.0);
         let moved = AXUIElementSetAttributeValue(win, cfstr("AXPosition").0, pv.0) == 0;
         let sized = AXUIElementSetAttributeValue(win, cfstr("AXSize").0, sv.0) == 0;
-        moved || sized
+        geom::landed(moved && sized, frame_of(win), r)
     }
+}
+
+/// The window server's number for a window, which stays the same while it is
+/// open. The call has no public name; without it 0, for "can't tell".
+fn number_of(win: CFTypeRef) -> u32 {
+    type Get = unsafe extern "C" fn(CFTypeRef, *mut u32) -> i32;
+    static GET: OnceLock<Option<Get>> = OnceLock::new();
+    let get = GET.get_or_init(|| {
+        // SAFETY: looked up by name, and it has had this shape since 10.9.
+        unsafe {
+            let f = libc::dlsym(libc::RTLD_DEFAULT, c"_AXUIElementGetWindow".as_ptr());
+            (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, Get>(f))
+        }
+    });
+    let mut n = 0;
+    match get {
+        // SAFETY: a live element, and a number to write to.
+        Some(get) if unsafe { get(win, &mut n) } == 0 => n,
+        _ => 0,
+    }
+}
+
+/// A window as one number: its app and its own.
+fn handle(pid: i32, number: u32) -> isize {
+    ((pid as i64) << 32 | i64::from(number)) as isize
+}
+
+/// The window behind a handle. One without a number is the app's focused one.
+fn window_at(h: isize) -> Option<Cf> {
+    let (pid, number) = (((h as i64) >> 32) as i32, h as u32);
+    if number == 0 {
+        return focused_window(pid);
+    }
+    windows_of(pid).into_iter().find(|w| number_of(w.0) == number)
 }
 
 fn focused_window(pid: i32) -> Option<Cf> {
@@ -285,15 +319,19 @@ pub fn target_app() -> Option<(i32, String)> {
     (pid > 0).then(|| (pid, app_name(pid)))
 }
 
-pub fn focused_frame(pid: i32) -> Option<Rect> {
-    frame_of(focused_window(pid)?.0)
+/// The window to act on, and its app's name.
+pub fn target_window() -> Option<(isize, String)> {
+    let (pid, name) = target_app()?;
+    let number = focused_window(pid).map_or(0, |w| number_of(w.0));
+    Some((handle(pid, number), name))
 }
 
-pub fn move_focused(pid: i32, r: &Rect) -> bool {
-    if !trusted() {
-        return false;
-    }
-    focused_window(pid).is_some_and(|w| set_frame(w.0, r))
+pub fn frame(h: isize) -> Option<Rect> {
+    frame_of(window_at(h)?.0)
+}
+
+pub fn move_window(h: isize, r: &Rect) -> bool {
+    trusted() && window_at(h).is_some_and(|w| set_frame(w.0, r))
 }
 
 /// Explains a failed move: usually the missing Accessibility permission.
@@ -304,6 +342,7 @@ pub fn move_problem() -> Option<String> {
 /// An on-screen app window, from CGWindowList.
 pub struct MacWin {
     pub pid: i32,
+    pub handle: isize,
     pub name: String,
     pub path: String,
     pub title: String,
@@ -342,8 +381,10 @@ pub fn app_windows() -> Vec<MacWin> {
             if !path.ends_with(".app") {
                 continue;
             }
+            let number = dict_i64(d, "kCGWindowNumber").unwrap_or(0) as u32;
             out.push(MacWin {
                 pid,
+                handle: handle(pid, number),
                 name,
                 path,
                 title,
@@ -366,9 +407,8 @@ pub fn regular_apps_front_to_back() -> Vec<i32> {
 }
 
 pub fn pid_for_bundle_path(path: &str) -> Option<i32> {
-    let want = path.trim_end_matches('/').to_lowercase();
     let pids: Vec<i32> = autoreleasepool(|_| NSWorkspace::sharedWorkspace().runningApplications().iter().map(|a| a.processIdentifier()).collect());
-    pids.into_iter().find(|pid| bundle_path(*pid).is_some_and(|p| p.trim_end_matches('/').to_lowercase() == want))
+    pids.into_iter().find(|pid| bundle_path(*pid).is_some_and(|p| super::appsets::same_path(&p, path)))
 }
 
 pub fn open_app(path: &str) -> Result<(), String> {
@@ -394,10 +434,18 @@ pub fn place_windows(pid: i32, rects: &[Rect]) -> usize {
 
 /// A window for the window hopper.
 pub struct HopWin {
-    pub pid: i32,
-    pub index: usize,
+    /// Names this very window: see `raise`.
+    pub id: String,
     pub app: String,
     pub title: String,
+}
+
+fn title_of(win: CFTypeRef) -> String {
+    attr(win, "AXTitle").and_then(|t| unsafe { to_string(t.0) }).unwrap_or_default()
+}
+
+fn is_minimized(win: CFTypeRef) -> bool {
+    attr(win, "AXMinimized").is_some_and(|m| unsafe { m.0 == kCFBooleanTrue })
 }
 
 /// Every window of every running app with windows (needs Accessibility).
@@ -415,35 +463,45 @@ pub fn all_windows() -> Result<Vec<HopWin>, String> {
     for pid in pids {
         let app = app_name(pid);
         for (i, w) in windows_of(pid).iter().enumerate() {
-            let title = attr(w.0, "AXTitle").and_then(|t| unsafe { to_string(t.0) }).unwrap_or_default();
-            let minimized = attr(w.0, "AXMinimized").is_some_and(|m| unsafe { m.0 == kCFBooleanTrue });
-            if title.is_empty() && minimized {
+            let title = title_of(w.0);
+            if title.is_empty() && is_minimized(w.0) {
                 continue;
             }
-            out.push(HopWin { pid, index: i, app: app.clone(), title });
+            let id = super::hop_id::write(pid, number_of(w.0), i, &title);
+            out.push(HopWin { id, app: app.clone(), title });
         }
     }
     Ok(out)
 }
 
-/// Bring one window to the front.
-pub fn raise(pid: i32, index: usize) -> Result<(), String> {
+/// Bring one window of `all_windows` to the front.
+pub fn raise(id: &str) -> Result<(), String> {
     if !trusted() {
         return Err(need_access());
     }
+    let pid = super::hop_id::pid(id).ok_or("bad window")?;
     let wins = windows_of(pid);
-    let w = wins.get(index).ok_or("That window has closed")?;
-    unsafe {
-        let _ = AXUIElementSetAttributeValue(w.0, cfstr("AXMinimized").0, kCFBooleanFalseRef());
-        AXUIElementPerformAction(w.0, cfstr("AXRaise").0);
+    let open: Vec<(u32, String)> = wins.iter().map(|w| (number_of(w.0), title_of(w.0))).collect();
+    let at = super::hop_id::find(id, &open).ok_or("That window has closed")?;
+    bring(pid, &wins[at])
+}
+
+fn bring(pid: i32, w: &Cf) -> Result<(), String> {
+    if is_minimized(w.0) {
+        let back = unsafe { AXUIElementSetAttributeValue(w.0, cfstr("AXMinimized").0, kCFBooleanFalseRef()) } == 0;
+        if !back {
+            return Err("That window stayed in the Dock.".into());
+        }
     }
+    // (Some apps only know the second way.)
+    let raised = unsafe { AXUIElementPerformAction(w.0, cfstr("AXRaise").0) == 0 || AXUIElementSetAttributeValue(w.0, cfstr("AXMain").0, kCFBooleanTrue) == 0 };
     autoreleasepool(|_| {
         if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
             #[allow(deprecated)]
             app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
         }
     });
-    Ok(())
+    if raised { Ok(()) } else { Err("That window wouldn't come to the front.".into()) }
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -459,9 +517,12 @@ fn kCFBooleanFalseRef() -> CFTypeRef {
 /// Cycle the front app's windows (the next one comes to the front).
 pub fn next_window_of_front_app() -> Result<(), String> {
     let (pid, _) = target_app().ok_or("No app in front")?;
-    let n = window_count(pid);
-    if n < 2 {
-        return Err("That app has only one window".into());
+    if !trusted() {
+        return Err(need_access());
     }
-    raise(pid, n - 1)
+    let wins = windows_of(pid);
+    match wins.last() {
+        Some(w) if wins.len() > 1 => bring(pid, w),
+        _ => Err("That app has only one window".into()),
+    }
 }

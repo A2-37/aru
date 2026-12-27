@@ -10,6 +10,8 @@ use base64::Engine;
 use serde::Serialize;
 
 pub const TEXT_LIMIT: usize = 512 * 1024;
+/// The rows of a table that are shown.
+const ROWS: usize = 200;
 pub const EMBED_LIMIT: u64 = 50 * 1024 * 1024;
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -45,6 +47,8 @@ pub struct Preview {
     pub height: Option<u32>,
     /// CSV rows (first 200).
     pub rows: Option<Vec<Vec<String>>>,
+    /// The table has more rows than that.
+    pub more_rows: bool,
     /// Folder contents (first 500) and totals.
     pub entries: Option<Vec<Entry>>,
     pub item_count: Option<u64>,
@@ -177,6 +181,8 @@ pub fn parse_csv(text: &str, sep: char, max_rows: usize) -> Vec<Vec<String>> {
     let mut row = Vec::new();
     let mut cell = String::new();
     let mut quoted = false;
+    // A cell with quotes around nothing is still a cell.
+    let mut began = false;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if quoted {
@@ -192,12 +198,15 @@ pub fn parse_csv(text: &str, sep: char, max_rows: usize) -> Vec<Vec<String>> {
             }
         } else if c == '"' && cell.is_empty() {
             quoted = true;
+            began = true;
         } else if c == sep {
+            began = false;
             row.push(std::mem::take(&mut cell));
         } else if c == '\n' || c == '\r' {
             if c == '\r' && chars.peek() == Some(&'\n') {
                 chars.next();
             }
+            began = false;
             row.push(std::mem::take(&mut cell));
             rows.push(std::mem::take(&mut row));
             if rows.len() >= max_rows {
@@ -207,11 +216,23 @@ pub fn parse_csv(text: &str, sep: char, max_rows: usize) -> Vec<Vec<String>> {
             cell.push(c);
         }
     }
-    if !cell.is_empty() || !row.is_empty() {
+    if began || !cell.is_empty() || !row.is_empty() {
         row.push(cell);
         rows.push(row);
     }
     rows
+}
+
+/// Comma or semicolon: whichever cuts the first rows into the same number of
+/// cells, more than one. One inside quotes is just text.
+fn separator(text: &str) -> char {
+    let score = |sep| {
+        let rows = parse_csv(text, sep, 20);
+        let cells = rows.first().map_or(0, Vec::len);
+        let same = rows.iter().filter(|r| r.len() == cells).count();
+        if cells > 1 { (same, cells) } else { (0, 0) }
+    };
+    if score(';') > score(',') { ';' } else { ',' }
 }
 
 fn b64(b: &[u8]) -> String {
@@ -296,7 +317,7 @@ pub fn preview(path_str: &str) -> Result<Preview, String> {
     if meta.is_dir() {
         p.kind = "folder".into();
         p.mime = "inode/directory".into();
-        let (entries, count, total) = folder(path, 500);
+        let (entries, count, total) = folder(path, 500, |_| true);
         p.entries = Some(entries);
         p.item_count = Some(count);
         p.size = total;
@@ -334,8 +355,11 @@ pub fn preview(path_str: &str) -> Result<Preview, String> {
                         }
                     }
                     if p.kind == "csv" {
-                        let sep = if mime == "text/tab-separated-values" { '\t' } else if text.lines().next().map(|l| l.matches(';').count() > l.matches(',').count()).unwrap_or(false) { ';' } else { ',' };
-                        p.rows = Some(parse_csv(&text, sep, 200));
+                        let sep = if mime == "text/tab-separated-values" { '\t' } else { separator(&text) };
+                        let mut rows = parse_csv(&text, sep, ROWS + 1);
+                        p.more_rows = rows.len() > ROWS;
+                        rows.truncate(ROWS);
+                        p.rows = Some(rows);
                     }
                     if p.text.is_none() {
                         p.text = Some(text);
@@ -366,12 +390,16 @@ fn is_hidden(_path: &Path, name: &str) -> bool {
 }
 
 /// Folder listing (folders first, then by name), the item count and the size
-/// of the files directly inside.
-pub fn folder(path: &Path, limit: usize) -> (Vec<Entry>, u64, u64) {
+/// of the files directly inside. Only names that `keep` says yes to count.
+pub fn folder(path: &Path, limit: usize, keep: impl Fn(&str) -> bool) -> (Vec<Entry>, u64, u64) {
     let mut v = Vec::new();
     let mut count = 0u64;
     let mut total = 0u64;
     for e in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !keep(&name) {
+            continue;
+        }
         count += 1;
         let m = e.metadata().ok();
         let dir = m.as_ref().map(|m| m.is_dir()).unwrap_or(false);
@@ -379,7 +407,7 @@ pub fn folder(path: &Path, limit: usize) -> (Vec<Entry>, u64, u64) {
         total += size;
         if v.len() < limit * 4 {
             v.push(Entry {
-                name: e.file_name().to_string_lossy().into_owned(),
+                name,
                 path: e.path().to_string_lossy().into_owned(),
                 dir,
                 size,
@@ -532,6 +560,28 @@ mod tests {
         let rows = parse_csv("a,b\n\"x, y\",\"he said \"\"hi\"\"\"\r\n1,2", ',', 10);
         assert_eq!(rows, vec![vec!["a", "b"], vec!["x, y", "he said \"hi\""], vec!["1", "2"]]);
         assert_eq!(parse_csv("a\nb\nc\n", ',', 2).len(), 2);
+    }
+
+    #[test]
+    fn csv_edges() {
+        let text = "\"A;B;C\",Count\nx,2";
+        assert_eq!(separator(text), ',');
+        assert_eq!(parse_csv(text, ',', 9)[0], ["A;B;C", "Count"]);
+        assert_eq!(separator("price;name\n1,5;tea\n2,5;milk"), ';');
+        assert_eq!(separator("a, b;c\n1;2\n3;4"), ';');
+        assert_eq!(separator("just text"), ',');
+        for end in ["", "\n"] {
+            assert_eq!(parse_csv(&format!("one\n\"\"{end}"), ',', 200), [["one"], [""]]);
+        }
+        let dir = std::env::temp_dir().join(format!("aru-peek-rows-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |n: usize| {
+            std::fs::write(dir.join("t.csv"), "a,b\n".repeat(n)).unwrap();
+            let p = preview(&dir.join("t.csv").to_string_lossy()).unwrap();
+            (p.rows.unwrap().len(), p.more_rows, p.truncated)
+        };
+        assert_eq!((of(200), of(201)), ((200, false, false), (200, true, false)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

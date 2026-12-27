@@ -43,6 +43,7 @@ function CommandHelper({ flash, fail }: ToolCtx) {
   const demo = useAsync(async () => (IS_LINUX ? (await api.tool<{ tip: string | null }>("command-helper", "lookup", { command: "rg" })).tip : null), []);
   const tip = dq ? (lookup.error ? null : lookup.data) : undefined;
   const on = !!st?.shells.some((x) => x.on);
+  const noShell = !!st && !!manager && !st.shells.length;
   const toggle = (v: boolean) =>
     void api
       .tool<Status>("command-helper", "set", { on: v })
@@ -59,12 +60,13 @@ function CommandHelper({ flash, fail }: ToolCtx) {
   return (
     <div className="ch">
       <div className="row sk-card ch-switch">
-        <Switch on={on} onChange={toggle} label="Command helper" />
+        <Switch on={on} onChange={toggle} label="Command helper" disabled={noShell || (!!st && !manager)} />
         <span className="grow">
           When you type a command that isn't installed, the terminal says how to get it {name && `(${name})`}, instead of a bare error.
         </span>
       </div>
       {st && !manager && <div className="notice">Aru doesn't know this system's package manager yet, so it can't help here.</div>}
+      {noShell && <div className="notice">Aru can help in {IS_LINUX ? "bash, zsh and fish, and none of them is installed here" : "a shell it can find, and there's none here"}.</div>}
       {st?.blocked && on && (
         <div className="row notice">
           <ShieldCheck />

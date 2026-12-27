@@ -24,12 +24,30 @@ pub fn parse_roots(roots_json: Option<&str>, legacy: Option<&str>) -> Vec<String
     };
     let mut out: Vec<String> = Vec::new();
     for p in list {
-        let p = p.trim().to_string();
-        if !p.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&p)) {
+        // (A folder's name may end in a space outside Windows.)
+        if !p.trim().is_empty() && !out.iter().any(|o| same_root(o, &p)) {
             out.push(p);
         }
     }
     out
+}
+
+/// One vault, written two ways? Windows doesn't mind the case. Elsewhere the
+/// disk decides: some hold both "Work" and "work".
+pub fn same_root(a: &str, b: &str) -> bool {
+    a == b || (a.to_lowercase() == b.to_lowercase() && (cfg!(windows) || a.as_bytes().get(1) == Some(&b':') || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if one_folder(&a, &b))))
+}
+
+#[cfg(unix)]
+fn one_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some_and(|i| id(b) == Some(i))
+}
+
+#[cfg(not(unix))]
+fn one_folder(a: &Path, b: &Path) -> bool {
+    a == b
 }
 
 pub fn info(path: &str) -> VaultInfo {
@@ -62,6 +80,16 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
         return Err("That path is outside the vault.".into());
     }
     Ok(root.join(rel_path))
+}
+
+/// How many folders deep notes are looked for.
+const DEEP: usize = 10;
+
+/// Where a note is inside the vault, with "/" between folders everywhere. A
+/// "\\" is only that on Windows; elsewhere it can be part of a name.
+fn rel_of(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    if cfg!(windows) { rel.replace('\\', "/") } else { rel.into_owned() }
 }
 
 fn skip(name: &str) -> bool {
@@ -98,16 +126,16 @@ fn walk(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Node> 
             continue;
         }
         let path = e.path();
-        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let rel = rel_of(root, &path);
         if !not_dir {
-            if depth >= 10 {
+            if depth >= DEEP {
                 continue;
             }
             *budget -= 1;
             out.push(Node { name, rel, dir: true, children: walk(root, &path, depth + 1, budget) });
         } else if lower.ends_with(".md") {
             *budget -= 1;
-            out.push(Node { name: name.trim_end_matches(".md").to_string(), rel, dir: false, children: vec![] });
+            out.push(Node { name: name[..name.len() - 3].to_string(), rel, dir: false, children: vec![] });
         }
     }
     out
@@ -129,6 +157,7 @@ const CHANGED: &str = "CHANGED_ELSEWHERE";
 /// something else by now, Obsidian or a sync wrote to it, and that must not
 /// be lost. None saves whatever is there.
 pub fn write(root: &Path, rel: &str, body: &str, was: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
     let path = resolve(root, rel)?;
     if !rel.to_lowercase().ends_with(".md") {
         return Err("Only .md notes can be saved.".into());
@@ -146,9 +175,16 @@ pub fn write(root: &Path, rel: &str, body: &str, was: Option<&str>) -> Result<()
             return Err(CHANGED.into());
         }
     }
-    let tmp = path.with_extension("md.aru-tmp");
-    fs::write(&tmp, body).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    // Under a name of its own, so nothing that is already there is written over.
+    let tmp = path.with_file_name(format!(".aru-{:016x}.tmp", rand::random::<u64>()));
+    let saved = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| e.to_string()).and_then(|mut f| {
+        let done = f.write_all(body.as_bytes()).and_then(|_| fs::rename(&tmp, &path));
+        if done.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        done.map_err(|e| e.to_string())
+    });
+    saved
 }
 
 /// Make a new note. Refuses if a note with that name already exists, so New
@@ -173,6 +209,22 @@ pub fn create(root: &Path, rel: &str, body: &str) -> Result<(), String> {
     f.write_all(body.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// The part of a line around the first `needle` (in lower case): the list has
+/// room for two short lines, so a match far along starts near the front.
+fn excerpt(line: &str, needle: &str) -> String {
+    const BEFORE: usize = 24;
+    // Where each character starts in the lower-case line, which can be longer.
+    let (mut lower, mut starts) = (String::new(), Vec::new());
+    for c in line.chars() {
+        starts.push(lower.len());
+        lower.extend(c.to_lowercase());
+    }
+    let at = lower.find(needle).map_or(0, |b| starts.partition_point(|s| *s <= b) - 1);
+    let from = if at > 2 * BEFORE { at - BEFORE } else { 0 };
+    let cut = if from > 0 { "…" } else { "" };
+    cut.chars().chain(line.chars().skip(from).take(160)).collect()
+}
+
 pub fn search(root: &Path, q: &str) -> Vec<Hit> {
     let needle = q.trim().to_lowercase();
     if needle.len() < 2 {
@@ -180,7 +232,7 @@ pub fn search(root: &Path, q: &str) -> Vec<Hit> {
     }
     let mut hits = vec![];
     for e in walkdir::WalkDir::new(root)
-        .max_depth(10)
+        .max_depth(DEEP + 1)
         .into_iter()
         .filter_entry(|e| !skip(&e.file_name().to_string_lossy()) || e.depth() == 0)
         .filter_map(Result::ok)
@@ -188,12 +240,12 @@ pub fn search(root: &Path, q: &str) -> Vec<Hit> {
         if !e.file_type().is_file() || !e.file_name().to_string_lossy().to_lowercase().ends_with(".md") {
             continue;
         }
-        let rel = e.path().strip_prefix(root).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
+        let rel = rel_of(root, e.path());
         if rel.to_lowercase().contains(&needle) {
             hits.push(Hit { rel: rel.clone(), line: String::new() });
         } else if let Ok(text) = fs::read_to_string(e.path()) {
             if let Some(line) = text.lines().find(|l| l.to_lowercase().contains(&needle)) {
-                hits.push(Hit { rel, line: line.chars().take(160).collect() });
+                hits.push(Hit { rel, line: excerpt(line, &needle) });
             }
         }
         if hits.len() >= 60 {
@@ -227,7 +279,7 @@ mod tests {
         let t = tree(&dir);
         assert_eq!(LOOKS.with(|n| n.get()), 2);
         let names: Vec<_> = t.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names[..5], ["zeta", "Ärger", "apple", "Banana.MD", "Note 000"]);
+        assert_eq!(names[..5], ["zeta", "Ärger", "apple", "Banana", "Note 000"]);
         assert_eq!(names[names.len() - 2..], ["заметка", "メモ"]);
         assert_eq!(t.len(), 206);
         fs::remove_dir_all(&dir).unwrap();
@@ -264,6 +316,66 @@ mod tests {
         );
         assert!(parse_roots(Some("not json"), None).is_empty());
         assert_eq!(info("C:/Users/me/My notes").name, "My notes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_folders_keep_their_exact_names() {
+        let base = std::env::temp_dir().join(format!("aru-vault-roots-{:016x}", rand::random::<u64>()));
+        let s = |n: &str| base.join(n).to_string_lossy().into_owned();
+        for n in ["Work", "work", "Real "] {
+            fs::create_dir_all(base.join(n)).unwrap();
+        }
+        let list = [s("Work"), s("work"), s("Real "), s("Work")];
+        // A Mac's disk usually has one folder for both.
+        let one = cfg!(target_os = "macos") && fs::read_dir(&base).unwrap().count() == 2;
+        let want: Vec<String> = if one { vec![s("Work"), s("Real ")] } else { vec![s("Work"), s("work"), s("Real ")] };
+        assert_eq!(parse_roots(Some(&serde_json::to_string(&list).unwrap()), None), want);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn every_note_has_its_own_name_and_can_be_found() {
+        let dir = std::env::temp_dir().join(format!("aru-vault-names-{:016x}", rand::random::<u64>()));
+        let deep = "a/".repeat(10);
+        for n in ["Plan.md", "Plan.md.md", "Name.MD", &format!("{deep}lost.md"), &format!("{deep}a/deeper.md")] {
+            fs::create_dir_all(dir.join(n).parent().unwrap()).unwrap();
+            fs::write(dir.join(n), format!("{} needle {}", "ẞ".repeat(200), "y".repeat(300))).unwrap();
+        }
+        fn notes(nodes: &[Node]) -> Vec<(String, String)> {
+            nodes.iter().flat_map(|n| if n.dir { notes(&n.children) } else { vec![(n.name.clone(), n.rel.clone())] }).collect()
+        }
+        let seen = notes(&tree(&dir));
+        let mut names: Vec<_> = seen.iter().map(|n| n.0.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Name", "Plan", "Plan.md", "lost"]);
+        let hits = search(&dir, "Needle");
+        let (mut found, mut listed): (Vec<_>, Vec<_>) = (hits.iter().map(|h| h.rel.clone()).collect(), seen.iter().map(|n| n.1.clone()).collect());
+        found.sort();
+        listed.sort();
+        assert_eq!(found, listed);
+        assert!(hits.iter().all(|h| h.line.starts_with("…ẞ") && h.line.chars().take(40).collect::<String>().contains("needle")), "{}", hits[0].line);
+        #[cfg(unix)]
+        {
+            fs::write(dir.join("Team\\Plan.md"), "backslash").unwrap();
+            assert!(tree(&dir).iter().any(|n| n.rel == "Team\\Plan.md"));
+            assert_eq!(read(&dir, &search(&dir, "backslash")[0].rel).unwrap(), "backslash");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_leaves_the_files_beside_it_alone() {
+        let dir = std::env::temp_dir().join(format!("aru-vault-tmp-{:016x}", rand::random::<u64>()));
+        create(&dir, "Plan.md", "one").unwrap();
+        fs::write(dir.join("Plan.md.aru-tmp"), "previous").unwrap();
+        write(&dir, "Plan.md", "two", Some("one")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("Plan.md.aru-tmp")).unwrap(), "previous");
+        // One that can't be saved leaves nothing behind.
+        fs::create_dir_all(dir.join("folder.md/x")).unwrap();
+        assert!(write(&dir, "folder.md", "x", None).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

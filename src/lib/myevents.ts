@@ -28,9 +28,18 @@ export function fromInputs(date: string, t: string) {
   return Math.floor(new Date(y, m - 1, d, hh, mm).getTime() / 1000);
 }
 
+/** The times typed that never come on their day, because the clocks go
+ *  forward past them (2:30 AM on the night of the change). */
+export function skippedTime(secs: number, t: string): boolean {
+  const [hh, mm] = t.split(":").map(Number);
+  const d = new Date(secs * 1000);
+  return d.getHours() !== hh % 24 || d.getMinutes() !== mm;
+}
+
 /** Start/end secs from the editor fields. A timed event that ends at or
  *  before its start time runs past midnight; all-day events end the
- *  midnight after their last day. */
+ *  midnight after their last day. NaN for a time that can't be: blank, or
+ *  one the clocks skip that day. */
 export function editorTimes(f: { date: string; endDate: string; from: string; to: string; allDay: boolean }): { start: number; end: number } {
   if (f.allDay) {
     const start = fromInputs(f.date, "00:00");
@@ -39,13 +48,15 @@ export function editorTimes(f: { date: string; endDate: string; from: string; to
     const end = Math.floor(new Date(y, m - 1, d + 1).getTime() / 1000);
     return { start, end };
   }
-  const start = fromInputs(f.date, f.from);
+  let start = fromInputs(f.date, f.from);
+  if (skippedTime(start, f.from)) start = NaN;
   let end = fromInputs(f.date, f.to);
   if (end <= start) {
     const [y, m, d] = f.date.split("-").map(Number);
     const [hh, mm] = f.to.split(":").map(Number);
     end = Math.floor(new Date(y, m - 1, d + 1, hh, mm).getTime() / 1000);
   }
+  if (skippedTime(end, f.to)) end = NaN;
   return { start, end };
 }
 
