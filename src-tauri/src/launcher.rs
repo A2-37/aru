@@ -112,6 +112,7 @@ fn tidied(mut apps: Vec<App>, by_name: bool) -> Vec<App> {
         // Its plain name still finds it.
         a.also.push(plain);
     }
+    apps.sort_by_key(|a| a.name.to_lowercase());
     apps
 }
 
@@ -986,7 +987,7 @@ mod tests {
             false,
         );
         let names: Vec<_> = got.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["Editor (/Applications/Second)", "Editor (/Applications/First)", "Firefox (firefox)", "Firefox (Flatpak)", "Mail"]);
+        assert_eq!(names, ["Editor (/Applications/First)", "Editor (/Applications/Second)", "Firefox (firefox)", "Firefox (Flatpak)", "Mail"]);
         assert_eq!(got[0].also, ["Editor"]);
     }
 }
