@@ -346,7 +346,7 @@ end
         ("command_not_found_handle", r#"eval "aru_before_not_found ${{aru_was#command_not_found_handle}}""#)
     };
     let keep = keep.replace("{{", "{").replace("}}", "}");
-    let show = if shell == "zsh" { "${functions[command_not_found_handler]-}" } else { "$(declare -f command_not_found_handle)" };
+    let show = if shell == "zsh" { "${functions[command_not_found_handler]-}" } else { "$(declare -f command_not_found_handle || :)" };
     format!(
         r#"{BEGIN}
 # Added by Aru (Tools > Command helper). Switch it off there to remove it.
@@ -756,6 +756,11 @@ mod tests {
             assert_eq!(err.matches("distro: aru-nobody-has-this").count(), 1, "{shell}: {err}");
             let err = run(format!("{block}\naru-nobody-has-this"));
             assert!(err.contains("aru-nobody-has-this") && !err.contains("isn't installed"), "{shell}: {err}");
+            // A profile that stops at the first failure goes on after it.
+            if shell != "fish" {
+                let err = run(format!("unset -f command_not_found_handle 2>/dev/null || :\nset -eu\n{block}\necho reached >&2"));
+                assert!(err.contains("reached"), "{shell}: {err}");
+            }
         }
     }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeCount, changedPart, filledName, repeats } from "./names";
+import { changeCount, changedPart, filledName, repeats, withoutBlanks } from "./names";
 
 describe("changedPart", () => {
   const part = (from: string, to: string) => to.slice(...changedPart(from, to));
@@ -27,7 +27,20 @@ describe("filledName", () => {
   it("leaves other names alone", () => expect(filledName("Cost in $.txt", at)).toBe("Cost in $.txt"));
 });
 
+describe("withoutBlanks", () => {
+  it("keeps the empty entries a Unix list had, and drops new blank rows", () => {
+    expect(withoutBlanks("/my/man:", "/my/man:", ":", true)).toBe("/my/man:");
+    expect(withoutBlanks("/my/man::", "/my/man:", ":", true)).toBe("/my/man:");
+    expect(withoutBlanks("/my/man::/x", "/my/man:", ":", true)).toBe("/my/man::/x");
+    expect(withoutBlanks("$PATH:/x: ", "", ":", true)).toBe("$PATH:/x");
+    expect(withoutBlanks("C:\\a;;C:\\b;", "C:\\a;;C:\\b;", ";", false)).toBe("C:\\a;C:\\b");
+  });
+});
+
 describe("repeats", () => {
+  it("tells Unix folders apart by every character but the last slash", () => {
+    expect([...repeats(["/", "/", "/tools", "/tools ", "/tools\\", "/Tools", "/tools/"], true)]).toEqual([1, 6]);
+  });
   it("ignores case and a trailing slash, keeps the first", () => {
     expect([...repeats(["C:\\bin", "C:\\Tools", "c:\\BIN\\", "", ""])]).toEqual([2]);
   });

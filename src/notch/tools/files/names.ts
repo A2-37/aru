@@ -26,19 +26,32 @@ export function filledName(name: string, now = new Date()): string {
   return name.replace(/\$(?:YYYY|YY|MM|DD|hh|mm|ss)/g, (k) => v[k]);
 }
 
-/** The entries of a PATH-like list that repeat an earlier one (Windows
- *  ignores case and a trailing slash). Blank entries don't count. */
-export function repeats(parts: string[], capitals = false): Set<number> {
+/** The entries of a PATH-like list that repeat an earlier one. Windows
+ *  ignores capitals, spaces around it and either slash at the end; elsewhere
+ *  (`unix`) only a / at the end means nothing. Blank entries don't count. */
+export function repeats(parts: string[], unix = false): Set<number> {
   const seen = new Set<string>();
   const out = new Set<number>();
   parts.forEach((p, i) => {
-    const path = p.trim().replace(/[\\/]+$/, "");
-    const key = capitals ? path : path.toLowerCase();
+    if (!p.trim()) return;
+    const key = unix ? p.replace(/\/+$/, "") || "/" : p.trim().replace(/[\\/]+$/, "").toLowerCase();
     if (!key) return;
     if (seen.has(key)) out.add(i);
     seen.add(key);
   });
   return out;
+}
+
+/** The list without the blank rows left from "Add entry". On Linux and macOS
+ *  an empty entry can mean something ("and the usual places" in MANPATH), so
+ *  as many as the saved value had stay. */
+export function withoutBlanks(value: string, saved: string, sep: string, unix: boolean): string {
+  const parts = value.split(sep);
+  const blank = (s: string) => !s.trim();
+  let extra = parts.filter(blank).length - (unix && saved ? saved.split(sep).filter(blank).length : 0);
+  // New rows are added at the end, so those go first.
+  for (let i = parts.length - 1; i >= 0 && extra > 0; i--) if (blank(parts[i])) parts.splice(i, 1), extra--;
+  return parts.join(sep);
 }
 
 /** How many lines someone changed, added or took out between two versions
