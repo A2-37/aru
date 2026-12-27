@@ -415,8 +415,8 @@ export const api = {
   agentsShow: (id: string) => call<void>("agents_show", { id }),
   codexConnect: () => call<void>("codex_connect"),
   codexDisconnect: () => call<void>("codex_disconnect"),
-  agentConnect: (tool: "copilot" | "opencode" | "kilo") => call<void>("agent_connect", { tool }),
-  agentDisconnect: (tool: "copilot" | "opencode" | "kilo") => call<void>("agent_disconnect", { tool }),
+  agentConnect: (tool: "copilot" | "antigravity" | "opencode" | "kilo") => call<void>("agent_connect", { tool }),
+  agentDisconnect: (tool: "copilot" | "antigravity" | "opencode" | "kilo") => call<void>("agent_disconnect", { tool }),
   agentsSetApprove: (on: boolean, hold?: number) => call<void>("agents_set_approve", { on, hold: hold ?? null }),
 
   clipHistory: () => call<Clip[]>("clip_history"),

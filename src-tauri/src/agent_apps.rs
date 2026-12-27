@@ -5,7 +5,7 @@
 //!
 //! - **Antigravity**: one SQLite file per conversation in
 //!   `~/.gemini/antigravity/conversations/<id>.db` (the CLI:
-//!   `~/.gemini/antigravity-cli/...`). Each step row has a status
+//!   `~/.gemini/antigravity-cli/...`, its editor: `antigravity-ide`). Each step row has a status
 //!   (`CortexStepStatus`: 1 pending, 2 running, 3 done, 6 canceled, 7 error,
 //!   8 generating, 9 waiting, 11 queued, 12 interrupted; numbers read from
 //!   the app's own protobuf descriptors). `conversation_summaries.db` holds
@@ -18,8 +18,9 @@
 //!   (`running`, `completed`, `error`, `cancelled`) plus tool calls whose
 //!   `approval_status` is `requested`.
 //!
-//! The notch can't answer the requests of the three read here: "waiting" only
-//! says to go and answer it there.
+//! The notch can't answer the requests of T3 Code and ZCode: "waiting" only says
+//! to go and answer it there. Antigravity's come through a hook
+//! (`antigravity_ask`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,7 +45,7 @@ pub(crate) const STALE: i64 = 2 * 3600;
 
 const PROMPT_MAX: usize = 80;
 
-fn open(path: &Path) -> Option<Connection> {
+pub(crate) fn open(path: &Path) -> Option<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).ok()?;
     let _ = conn.busy_timeout(Duration::from_millis(300));
@@ -118,6 +119,14 @@ pub(crate) fn cached(cache: &Cache, path: &Path, at: i64, read: impl FnOnce(&Con
 // ---------------------------------------------------------------- Antigravity
 
 const STEP_USER_INPUT: i64 = 14;
+
+/// Where the app, the CLI and the editor each keep their files, in `~/.gemini`.
+pub(crate) const ANTIGRAVITY_HOMES: [&str; 3] = ["antigravity", "antigravity-cli", "antigravity-ide"];
+
+/// The id of a conversation's row on the board.
+pub(crate) fn antigravity_id(conversation: &str) -> String {
+    format!("agy:{conversation}")
+}
 
 /// What one Antigravity conversation is doing, from its newest steps
 /// (newest first: `(step type, status, created at)`). Only the current
@@ -214,7 +223,7 @@ fn antigravity_read(conn: &Connection, id: &str, summary: Option<&(String, Strin
         "failed" => Some("Stopped with an error".to_string()),
         _ => None,
     };
-    vec![agent(ANTIGRAVITY, format!("agy:{id}"), cwd, state, typed.or_else(|| prompt(&title)), note, (started, since))]
+    vec![agent(ANTIGRAVITY, antigravity_id(id), cwd, state, typed.or_else(|| prompt(&title)), note, (started, since))]
 }
 
 static AGY: Cache = Mutex::new(None);
@@ -222,7 +231,7 @@ static AGY: Cache = Mutex::new(None);
 /// Live Antigravity conversations.
 pub fn antigravity_live(home: &Path, at: i64) -> Vec<Agent> {
     let mut out = Vec::new();
-    for root in [home.join(".gemini").join("antigravity"), home.join(".gemini").join("antigravity-cli")] {
+    for root in ANTIGRAVITY_HOMES.map(|d| home.join(".gemini").join(d)) {
         let Ok(rd) = std::fs::read_dir(root.join("conversations")) else { continue };
         let files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "db")).filter(|p| written(p).is_some_and(|t| at - t < STALE)).collect();
         if files.is_empty() {

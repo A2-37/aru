@@ -781,6 +781,8 @@ if (fixture === "more-agents") {
     { id: "ses_3", tool: "kilo", project: "blog", cwd: "C:/code/blog", state: "waiting", prompt: "Clean up the drafts", note: "Allow Bash?", started: S - 70, since: S - 4, updated: S - 4, place: "window",
       ask: { id: 22, tool: "Bash", detail: "rm -r drafts", full: "rm -r drafts", at: S - 4, until: S + 700, can_answer: true, kind: "tool", questions: [] } },
     { id: "c2", tool: "copilot", project: "docs", cwd: "C:/code/docs", state: "done", prompt: "Check the links", note: null, started: S - 700, since: S - 300, updated: S - 300, ask: null, place: "window" },
+    { id: "agy:1", tool: "antigravity", project: "garden", cwd: "C:/code/garden", state: "waiting", prompt: "Plan the beds", note: "Allow Write?", started: S - 60, since: S - 3, updated: S - 3, place: "window",
+      ask: { id: 23, tool: "Write", detail: "C:/code/garden/beds.md", full: "C:/code/garden/beds.md\n\nTomatoes by the wall", at: S - 3, until: S + 800, can_answer: true, kind: "tool", questions: [] } },
   );
 }
 if (fixture === "claude-files") {

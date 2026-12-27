@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Allow or Deny Antigravity from the notch.** Turn on **Approve Antigravity from the notch** in Settings, or press Connect Antigravity in Agents. Commands, connected tools and file changes it would ask about show up on the notch, and your own rules in Antigravity still count. Tried with Antigravity's terminal version.
+
 ## [0.3.40](docs/releases/v0.3.40.md)
 
 - **Sign in with Google is one button now,** on the notch, in Settings and in the tour. The first time, Google opens one page that's already filled in: tick, Continue, Download, and Aru does the rest. That replaces seven steps, and with it goes the "Google hasn't verified this app" page and the weekly sign-outs. After that it's one click. Accounts you already added stay as they are.
