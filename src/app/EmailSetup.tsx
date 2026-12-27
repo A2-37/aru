@@ -4,15 +4,16 @@ import { createStore } from "../lib/store";
 import { Led } from "../ui/Led";
 import { AddAccount } from "./AddAccount";
 
-/** Open from anywhere: first run, Settings, the command bar ("gmail"). */
-export const setupOpen = createStore(false);
+/** Open from anywhere: first run, Settings, the command bar ("gmail").
+ * "google": Sign in with Google was pressed, so it starts by itself. */
+export const setupOpen = createStore<boolean | "google">(false);
 
 /**
  * The email setup guide: adding Gmail (Sign in with Google, step by step) or
  * any other mail, in its own roomy window instead of squeezed into the tour.
  * Always reopenable, so closing it is never a dead end.
  */
-export function EmailSetup({ onClose, goInbox }: { onClose: () => void; goInbox: () => void }) {
+export function EmailSetup({ google, onClose, goInbox }: { google?: boolean; onClose: () => void; goInbox: () => void }) {
   const title = useRef<HTMLHeadingElement>(null);
   const [connected, setConnected] = useState<string | null>(null);
   // The address box has the focus first; once connected, the news does.
@@ -44,8 +45,8 @@ export function EmailSetup({ onClose, goInbox }: { onClose: () => void; goInbox:
             </div>
           ) : (
             <>
-              <p className="muted">Type your address and follow the steps. Gmail signs in with Google; other mail uses an app password. It all stays on this computer.</p>
-              <AddAccount onAdded={(email) => setConnected(email)} />
+              <p className="muted">Gmail signs in with Google. For other mail, type your address. It all stays on this computer.</p>
+              <AddAccount google={google} onAdded={(email) => setConnected(email)} />
             </>
           )}
         </div>

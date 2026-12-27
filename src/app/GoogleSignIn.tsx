@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Copy, ExternalLink } from "../ui/icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errText } from "../lib/api";
 import { Notice, Spinner } from "../ui/controls";
+import { GoogleG } from "../ui/GoogleG";
 import { friendlyGoogleSignInError } from "../lib/syncerror";
 import { stepIndex } from "../lib/step-index";
 
@@ -22,12 +23,12 @@ export function GoogleAccessNote() {
           <b>Calendar.</b> Aru reads your calendars, and adds an event only when you save one with this account picked under Save to.
         </li>
         <li>
-          <b>Where it goes.</b> Straight between this computer and Google, through a key you make in your own Google Cloud project. Your key and sign-in stay in{" "}
+          <b>Where it goes.</b> Straight between this computer and Google, through a free key that belongs to you, made on Google's own page. Your key and sign-in stay in{" "}
           this computer's password store. Nobody behind Aru sees any of it.
         </li>
         <li>
-          <b>Stopping.</b> Stop at any step: Aru remembers where you got to. Remove the account in Settings to disconnect, or use an app password instead
-          (Other way) to skip Google Cloud altogether.
+          <b>Stopping.</b> Stop at any step: nothing is connected until you allow it. Remove the account in Settings to disconnect, or use an app password instead
+          (Other way) to skip Google sign-in altogether.
         </li>
       </ul>
     </details>
@@ -35,11 +36,10 @@ export function GoogleAccessNote() {
 }
 
 /**
- * Gmail's main way in: "Sign in with Google" through the user's own free
- * Google Cloud app. Aru has no shared keys, so the first time it walks
- * through making one, one small step at a time, with the step most people
- * miss (adding yourself as a test user) on its own. The last step needs no
- * typing: Aru finds the key file in Downloads the moment it lands.
+ * The long way to a Google key, for accounts Google's one-page setup (below)
+ * doesn't work for: one small step at a time, with the step most people miss
+ * (adding yourself as a test user) on its own. This key works for every
+ * account added as a test user.
  */
 
 type Step = {
@@ -151,14 +151,54 @@ function CopyChip({ text }: { text: string }) {
   );
 }
 
-/** The step-by-step guide to make the Google key. Calls onSaved once Aru has it. */
-export function GoogleKeyGuide({ email, onSaved }: { email: string; onSaved: () => void }) {
-  const [n, setN] = useState(() => stepIndex(localStorage.getItem(STEP_KEY), STEPS.length));
-  const [paste, setPaste] = useState(false);
+/** The Client ID and secret by hand, for when the file didn't download. */
+function PasteKey({ shared = false, onSaved }: { shared?: boolean; onSaved: () => void }) {
   const [id, setId] = useState("");
   const [secret, setSecret] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    setErr(null);
+    try {
+      await api.googleClientSave(id.trim(), secret.trim(), shared);
+      onSaved();
+    } catch (x) {
+      setErr(errText(x));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const json = id.trim().startsWith("{");
+  return (
+    <div className="client-form">
+      <textarea className="field mono" rows={json ? 4 : 1} value={id} onChange={(e) => setId(e.target.value)} placeholder="Client ID (…apps.googleusercontent.com)" spellCheck={false} aria-label="Client ID" />
+      {!json && (
+        <input
+          className="field mono"
+          type="password"
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+          placeholder="Client secret (GOCSPX-…)"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label="Client secret"
+        />
+      )}
+      <div className="row">
+        <button type="button" className="btn sm" disabled={!id.trim() || (!json && !secret.trim()) || saving} onClick={() => void save()}>
+          {saving ? <Spinner size={14} /> : null} Save key
+        </button>
+      </div>
+      {err && <Notice>{err}</Notice>}
+    </div>
+  );
+}
+
+/** The step-by-step guide to make the Google key. Calls onSaved once Aru has it. */
+export function GoogleKeyGuide({ email, onSaved }: { email: string; onSaved: () => void }) {
+  const [n, setN] = useState(() => stepIndex(localStorage.getItem(STEP_KEY), STEPS.length));
+  const [paste, setPaste] = useState(false);
   const step = STEPS[n];
   // Until the step's page has been opened, opening it is the thing to do;
   // after that, moving on is.
@@ -167,48 +207,12 @@ export function GoogleKeyGuide({ email, onSaved }: { email: string; onSaved: () 
 
   useEffect(() => localStorage.setItem(STEP_KEY, String(n)), [n]);
 
-  // The parent passes a fresh onSaved on every render; keeping it in a ref
-  // stops its identity from restarting the watch interval below.
-  const saved = useRef(onSaved);
-  useEffect(() => {
-    saved.current = onSaved;
-  }, [onSaved]);
-
-  // On the last step, watch Downloads (and the clipboard) for the key.
-  useEffect(() => {
-    if (!last) return;
-    let live = true;
-    const t = window.setInterval(() => {
-      void api
-        .googleClientFind()
-        .then((ok) => {
-          if (ok && live) {
-            localStorage.removeItem(STEP_KEY);
-            saved.current();
-          }
-        })
-        .catch(() => undefined);
-    }, 1500);
-    return () => {
-      live = false;
-      window.clearInterval(t);
-    };
-  }, [last]);
-
-  const save = async () => {
-    setSaving(true);
-    setErr(null);
-    try {
-      await api.googleClientSave(id.trim(), secret.trim());
-      localStorage.removeItem(STEP_KEY);
-      saved.current();
-    } catch (x) {
-      setErr(errText(x));
-    } finally {
-      setSaving(false);
-    }
+  const done = () => {
+    localStorage.removeItem(STEP_KEY);
+    onSaved();
   };
-  const json = id.trim().startsWith("{");
+  // On the last step, watch Downloads (and the clipboard) for the key.
+  useKeyWatch(last, true, done);
 
   return (
     <div className={`gsetup${step.key ? " key" : ""}`}>
@@ -255,114 +259,241 @@ export function GoogleKeyGuide({ email, onSaved }: { email: string; onSaved: () 
               It didn't download? Paste the Client ID and secret instead
             </button>
           ) : (
-            <div className="client-form">
-              <textarea className="field mono" rows={json ? 4 : 1} value={id} onChange={(e) => setId(e.target.value)} placeholder="Client ID (…apps.googleusercontent.com)" spellCheck={false} aria-label="Client ID" />
-              {!json && (
-                <input
-                  className="field mono"
-                  type="password"
-                  value={secret}
-                  onChange={(e) => setSecret(e.target.value)}
-                  placeholder="Client secret (GOCSPX-…)"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="Client secret"
-                />
-              )}
-              <div className="row">
-                <button type="button" className="btn sm" disabled={!id.trim() || (!json && !secret.trim()) || saving} onClick={() => void save()}>
-                  {saving ? <Spinner size={14} /> : null} Save key
-                </button>
-              </div>
-            </div>
+            <PasteKey shared onSaved={done} />
           )}
         </>
       )}
-      {err && <Notice>{err}</Notice>}
     </div>
   );
 }
 
+/** Google's one-page setup, filled in for a desktop app with Gmail and Calendar
+ * turned on ("ws"; the full API names are refused there). The key it makes
+ * works only for the Google account that made it, so Google needs no test
+ * users and shows no "hasn't verified this app" page. */
+export const QUICK_SETUP = "https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop";
+
 /**
- * Sign in with Google: the guide if there's no key yet, then one button.
+ * Sign in with Google, one button. An account whose key exists goes straight
+ * to Google's sign-in page. The first time, the same button opens Google's
+ * one-page setup, and Aru goes on by itself once the key lands in Downloads.
  * After the browser sign-in, onAdded gets the account's address.
  */
-export function GoogleSignIn({ email, onAdded }: { email: string; onAdded: (email: string) => void }) {
+export function GoogleSignIn({ email, start, onAdded }: { email: string; /** The button was already pressed somewhere else (the notch, Settings). */ start?: boolean; onAdded: (email: string) => void }) {
+  const hint = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? email.trim() : undefined;
   const [ready, setReady] = useState<boolean | null>(null);
+  // Google's setup page is open: waiting for the key.
+  const [making, setMaking] = useState(false);
+  const [long, setLong] = useState(false);
+  const [paste, setPaste] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // Signed in, but Gmail or Calendar is still off in Google's settings.
+  const [off, setOff] = useState<{ who: string; url: string } | null>(null);
   const live = useRef(true);
+  // Only the latest try may change the screen: an abandoned one still ends
+  // by itself, minutes later.
+  const attempt = useRef(0);
+  const pressed = useRef(false);
   useEffect(() => {
     live.current = true;
     return () => {
       live.current = false;
     };
   }, []);
-  useEffect(() => {
-    void api
-      .googleClientReady()
-      .then((ok) => {
-        if (live.current) setReady(ok);
-      })
-      .catch(() => {
-        if (live.current) setReady(false);
-      });
-  }, []);
 
-  if (ready === null) return <Spinner />;
-  if (!ready)
-    return (
-      <div className="add-step">
-        <p className="faint srow-h">The first time, Aru needs its own free Google key. Seven short steps, about five minutes, once. Then it's one click forever.</p>
-        <GoogleAccessNote />
-        <GoogleKeyGuide email={email} onSaved={() => setReady(true)} />
-      </div>
-    );
-
-  const go = async () => {
+  const finish = async (who: string, mine: number) => {
+    const url = await api.googleApisOff(who).catch(() => null);
+    if (!live.current || attempt.current !== mine) return;
+    if (url) setOff({ who, url });
+    else onAdded(who);
+  };
+  const go = async (fresh = false) => {
+    const mine = ++attempt.current;
     setBusy(true);
     setErr(null);
     try {
-      const added = await api.accountAdd(email.trim() || undefined);
-      if (live.current) onAdded(added);
+      const who = await api.accountAdd(hint, fresh);
+      await finish(who, mine);
     } catch (e) {
-      if (live.current) setErr(friendlyGoogleSignInError(errText(e)));
+      if (live.current && attempt.current === mine) setErr(friendlyGoogleSignInError(errText(e)));
     } finally {
-      if (live.current) setBusy(false);
+      if (live.current && attempt.current === mine) setBusy(false);
     }
   };
+  const openSetup = () => void openUrl(consoleFor(QUICK_SETUP, email)).catch(() => undefined);
+  const makeKey = () => {
+    attempt.current++;
+    setBusy(false);
+    setErr(null);
+    setPaste(false);
+    setMaking(true);
+    openSetup();
+  };
+  const gotKey = () => {
+    setMaking(false);
+    setLong(false);
+    setReady(true);
+    void go(true);
+  };
+
+  useEffect(() => {
+    let mine = true;
+    void api
+      .googleClientReady(hint)
+      .catch(() => false)
+      .then((ok) => {
+        if (!mine) return;
+        setReady(ok);
+        if (!start || pressed.current) return;
+        pressed.current = true;
+        if (ok) void go();
+        else makeKey();
+      });
+    return () => {
+      mine = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hint]);
+
+  if (off) return <TurnOnApis who={off.who} url={off.url} onDone={() => onAdded(off.who)} />;
+  if (long)
+    return (
+      <div className="add-step">
+        <GoogleKeyGuide email={email} onSaved={gotKey} />
+        <button type="button" className="link-btn faint" onClick={() => setLong(false)}>
+          Back to the quick way
+        </button>
+      </div>
+    );
+  if (making)
+    return (
+      <div className="gsetup" role="group" aria-label="Set up Google sign-in">
+        <span className="srow-l">In the Google page that just opened:</span>
+        <ol className="add-steps">
+          <li>
+            Tick <b>I agree</b> and press <b>Continue</b>. Everything else is filled in.
+          </li>
+          <li>
+            Press <b>Download JSON</b>. Aru spots the file by itself.
+          </li>
+          <li>
+            Pick the same Google account, tick every box and press <b>Continue</b>. That's it.
+          </li>
+        </ol>
+        <WatchForKey onSaved={gotKey} />
+        <span className="faint srow-h">You only do this once per Google account. After that, signing in is one click.</span>
+        <div className="row">
+          <button type="button" className="btn sm" onClick={openSetup}>
+            Open the page again <ExternalLink />
+          </button>
+          <button type="button" className="btn ghost sm" onClick={() => setPaste(!paste)} aria-expanded={paste}>
+            Paste the key instead
+          </button>
+          <button type="button" className="btn ghost sm" onClick={() => setLong(true)}>
+            Page not working?
+          </button>
+        </div>
+        {paste && <PasteKey onSaved={gotKey} />}
+      </div>
+    );
+
   return (
     <div className="add-step">
       <div className="row">
-        <button type="button" className="btn primary" onClick={() => void go()} disabled={busy}>
+        <button type="button" className="btn primary gbtn" onClick={() => (ready ? void go() : makeKey())} disabled={busy || ready === null}>
           {busy ? <Spinner /> : <GoogleG />} {busy ? "Finish signing in in your browser…" : "Sign in with Google"}
         </button>
       </div>
-      <p className="faint srow-h">
-        Google may say it "hasn't verified this app". That's normal for your own key: press <b>Continue</b> (or <b>Advanced</b>, then <b>Go to Aru</b>), then tick every box and press Continue again. Says "Access blocked"? You're not a test user yet: add yourself
-        on the{" "}
-        <button type="button" className="link-btn" onClick={() => void openUrl(consoleFor("https://console.cloud.google.com/auth/audience", email)).catch(() => undefined)}>
-          Audience page <ExternalLink size={12} />
-        </button>{" "}
-        and try again.
-      </p>
-      <p className="faint srow-h">If you couldn't publish your key, Google asks you to sign in again about once a week. Aru shows a Sign in again button when it does: one click.</p>
+      {ready ? (
+        <p className="faint srow-h">
+          On Google's page, tick every box and press Continue. Google shows an error?{" "}
+          <button type="button" className="link-btn" onClick={makeKey}>
+            Set this account up again
+          </button>
+        </p>
+      ) : (
+        <p className="faint srow-h">Mail, calendar and money. The first time takes about a minute; after that it's one click.</p>
+      )}
       <GoogleAccessNote />
       {err && <Notice>{err}</Notice>}
     </div>
   );
 }
 
-function GoogleG() {
+/** Waits for the key: the file in Downloads, or its text on the clipboard. */
+function WatchForKey({ onSaved }: { onSaved: () => void }) {
+  useKeyWatch(true, false, onSaved);
   return (
-    <svg width="14" height="14" viewBox="0 0 48 48" aria-hidden>
-      <path
-        fill="#FFC107"
-        d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"
-      />
-      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
-      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
-      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" />
-    </svg>
+    <span className="faint srow-h" role="status">
+      <Spinner size={12} /> Waiting for the download…
+    </span>
+  );
+}
+
+function useKeyWatch(on: boolean, shared: boolean, onSaved: () => void) {
+  // The parent passes a fresh onSaved on every render; keeping it in a ref
+  // stops its identity from restarting the watch below.
+  const saved = useRef(onSaved);
+  useEffect(() => {
+    saved.current = onSaved;
+  }, [onSaved]);
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    let asking = false;
+    const t = window.setInterval(() => {
+      if (asking) return;
+      asking = true;
+      void api
+        .googleClientFind(shared)
+        .then((ok) => {
+          if (!ok || !live) return;
+          live = false;
+          window.clearInterval(t);
+          saved.current();
+        })
+        .catch(() => undefined)
+        .finally(() => (asking = false));
+    }, 1500);
+    return () => {
+      live = false;
+      window.clearInterval(t);
+    };
+  }, [on, shared]);
+}
+
+/** Google's setup page can leave Gmail or Calendar off. One press fixes it. */
+function TurnOnApis({ who, url, onDone }: { who: string; url: string; onDone: () => void }) {
+  const [checking, setChecking] = useState(false);
+  const [still, setStill] = useState(false);
+  const check = async () => {
+    setChecking(true);
+    const more = await api.googleApisOff(who).catch(() => null);
+    setChecking(false);
+    if (more) setStill(true);
+    else onDone();
+  };
+  return (
+    <div className="gsetup last" role="group" aria-label="Turn on Gmail and Calendar">
+      <span className="srow-l">You're signed in. One last press</span>
+      <p className="faint srow-h">
+        Google still has Gmail and Calendar switched off for your key. Open the page, press <b>Next</b> and then <b>Enable</b>.
+      </p>
+      <div className="row">
+        <button type="button" className="btn primary sm" onClick={() => void openUrl(url).catch(() => undefined)}>
+          Turn them on <ExternalLink />
+        </button>
+        <button type="button" className="btn sm" onClick={() => void check()} disabled={checking}>
+          {checking && <Spinner size={14} />} Done
+        </button>
+        {still && (
+          <button type="button" className="btn ghost sm" onClick={onDone}>
+            Finish anyway
+          </button>
+        )}
+      </div>
+      {still && <span className="faint srow-h">Google says they're still off. It can take a minute or two after you press Enable; mail shows up by itself once they're on.</span>}
+    </div>
   );
 }

@@ -354,11 +354,15 @@ export const api = {
   updateCheck: () => call<UpdateStatus>("update_check"),
   updateInstall: () => call<void>("update_install"),
 
-  googleClientReady: () => call<boolean>("google_client_ready"),
-  googleClientSave: (idOrJson: string, secret: string) => call<void>("google_client_save", { idOrJson, secret }),
-  googleClientFind: () => call<boolean>("google_client_find"),
+  /** Can this account (none: a new one) go straight to Google's sign-in page? */
+  googleClientReady: (email?: string) => call<boolean>("google_client_ready", { email: email ?? null }),
+  googleClientSave: (idOrJson: string, secret: string, shared: boolean) => call<void>("google_client_save", { idOrJson, secret, shared }),
+  googleClientFind: (shared: boolean) => call<boolean>("google_client_find", { shared }),
+  /** Google's page to turn on Gmail and Calendar, if they're off for this account. */
+  googleApisOff: (email: string) => call<string | null>("google_apis_off", { email }),
   accounts: () => call<Account[]>("accounts_list"),
-  accountAdd: (hint?: string) => call<string>("account_add", { hint: hint ?? null }),
+  /** `fresh`: sign in with the key that was just made. */
+  accountAdd: (hint?: string, fresh = false) => call<string>("account_add", { hint: hint ?? null, fresh }),
   accountRemove: (email: string) => call<void>("account_remove", { email }),
   mailGuess: (email: string) => call<MailGuess>("mail_guess", { email }),
   imapAccountAdd: (email: string, password: string, host: string | null, port: number | null, calendar: string | null) =>

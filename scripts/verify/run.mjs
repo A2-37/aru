@@ -28,7 +28,8 @@ const touches = (...globs) => ALL || changed.some((f) => globs.some((g) => match
 const rust = touches("src-tauri/**");
 const face = touches("src/**", "dev/demo/**", "index.html", "scripts/demo-check.mjs", "package.json");
 const agents = touches("src-tauri/src/{agents,always,judge,usage,terminal,claude_*,copilot,opencode}*", "src/notch/panels/{agents,judge}*", "scripts/verify/claude.py");
-const app = rust || touches("src/main.tsx", "src/notch/Notch.tsx", "src/styles/{base,notch}.css", "scripts/verify/app.py");
+const google = touches("src-tauri/src/{secrets,signins}.rs", "src-tauri/src/google/**", "src/app/{GoogleSignIn,AddAccount,EmailSetup}.tsx", "scripts/verify/google.py");
+const app = rust || google || touches("src/main.tsx", "src/notch/Notch.tsx", "src/styles/{base,notch}.css", "scripts/verify/app.py");
 const linux = process.platform === "linux";
 
 // Demo checks by the part they look at; every UI change also gets the basics.
@@ -69,6 +70,7 @@ const steps = [
   { if: linux && ALL, name: "and doesn't grow", run: [...py, "leaks", "30"] },
   { if: linux && app, name: "and stops", run: [...py, "stop"] },
   { if: linux && agents, name: "real Claude Code asks it", run: ["python3", "scripts/verify/claude.py"] },
+  { if: linux && google, name: "signs in with (a stand-in for) Google", run: ["python3", "scripts/verify/google.py"] },
 ].filter((s) => s.if);
 
 // ---- what GitHub runs: read from the workflows themselves, so never stale

@@ -1606,6 +1606,31 @@
   border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
   border-radius: 10px;
 }
+.gsetup .add-steps {
+  font-size: 13px;
+  gap: 8px;
+}
+.gsetup .add-steps li::marker {
+  color: var(--amber);
+  font-weight: 600;
+}
+/* Signed in, one press to go: nothing else on the form matters now. */
+.add-account:has(> .gsetup.last) > :not(.gsetup) {
+  display: none;
+}
+.or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line, rgba(255, 255, 255, 0.1));
+}
 .gsetup.key {
   border-color: var(--amber);
 }

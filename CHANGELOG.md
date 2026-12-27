@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Sign in with Google is one button now,** on the notch, in Settings and in the tour. The first time, Google opens one page that's already filled in: tick, Continue, Download, and Aru does the rest. That replaces seven steps, and with it goes the "Google hasn't verified this app" page and the weekly sign-outs. After that it's one click. Accounts you already added stay as they are.
+
 ## [0.3.39](docs/releases/v0.3.39.md)
 
 - **Kilo Code in Agents.** Its sessions show up by themselves, from the terminal and from its editor extensions. Turn on **Approve Kilo from the notch** in Settings to Allow or Deny what it asks.

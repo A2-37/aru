@@ -4132,3 +4132,12 @@ label.ctl-row {
   gap: 8px;
   cursor: pointer;
 }
+
+/* Home with no email yet: Google's mark beside "Sign in with Google". */
+.gline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-weight: 600;
+}

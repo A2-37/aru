@@ -39,6 +39,7 @@ delete, skip or loosen a check to save time; choose which ones run when.
 | A calculation or wording | the `*.test.ts` beside the code |
 | Rust: reading the system, parsing, rules | `#[cfg(test)]` in that file |
 | Claude Code asking, Judge, sessions in the list | a `check_...` in `scripts/verify/claude.py` |
+| Signing in with Google, from the button to a restart | `scripts/verify/google.py` (a stand-in for Google) |
 | The real window: opening, clicks, waking, memory | `scripts/verify/app.py` |
 | The notch on other Linux window managers, and what a release AppImage does there | `scripts/verify/desktops.sh Aru.AppImage` |
 | The notch and the keyboard on Hyprland | dispatch `hyprland-smoke.yml` (it needs a graphics device, which the container lacks) |

@@ -14,9 +14,18 @@ use crate::AppState;
 
 /// Where a Google address is really asked for: itself, except in tests,
 /// which put a stand-in server on this computer in its place.
-#[cfg(not(test))]
+#[cfg(not(any(test, debug_assertions)))]
 fn at(url: &str) -> &str {
     url
+}
+/// Builds for trying Aru out (never a release) take a stand-in from the
+/// environment, so scripts/verify/google.py can sign in for real.
+#[cfg(all(debug_assertions, not(test)))]
+fn at(url: &str) -> String {
+    match (std::env::var("ARU_GOOGLE_STAND_IN"), url.split_once("googleapis.com")) {
+        (Ok(base), Some((_, path))) if base.starts_with("http://127.0.0.1:") => format!("{base}{path}"),
+        _ => url.to_string(),
+    }
 }
 #[cfg(test)]
 fn at(url: &str) -> String {
@@ -112,9 +121,22 @@ fn rate_limited(e: &str) -> bool {
     e == RATE_LIMITED || (e.starts_with("Google error 403") && e.contains("imit") && e.contains("xceeded"))
 }
 
+/// Gmail or Calendar isn't turned on in the Google project the key is in.
+const API_OFF: &str = "Gmail or Google Calendar isn't turned on for Aru's key yet. Press Turn on Gmail to open Google's page for it, then Enable.";
+
+/// Does Google say Gmail or Calendar is off for this account's key? Anything
+/// else that goes wrong (offline, busy) is left to the normal sync to report.
+pub async fn apis_off(state: &AppState, email: &str) -> bool {
+    let (mail, calendar) = tokio::join!(
+        get_json::<serde_json::Value>(state, email, "https://gmail.googleapis.com/gmail/v1/users/me/profile"),
+        get_json::<serde_json::Value>(state, email, "https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1"),
+    );
+    [mail, calendar].iter().any(|r| r.as_ref().is_err_and(|e| e == API_OFF))
+}
+
 fn api_error(status: u16, body: &str) -> String {
     if body.contains("accessNotConfigured") || body.contains("SERVICE_DISABLED") {
-        return "This Google API is not enabled in your Cloud project. Enable the Gmail API and Google Calendar API, then try again.".into();
+        return API_OFF.into();
     }
     if status == 403 && body.contains("insufficient") {
         return oauth::MISSING_PERMISSION.into();
