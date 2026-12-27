@@ -419,6 +419,11 @@ def keyring():
     shot("keyring")
     if not aru_pid() or "not responding" in log.read_text(errors="replace"):
         fail(f"Aru stands still behind the password window (picture: {SHOTS}/keyring.png)")
+    # Every part of Aru that wants a sign-in is waiting now. The notch isn't one.
+    # (It stayed shut with as many of them as the computer has processors.)
+    for _ in range(3):
+        close()
+        open_notch()
     print("PASS  Aru goes on while the system asks for a password")
 
 

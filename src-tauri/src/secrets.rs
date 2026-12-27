@@ -22,6 +22,18 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs something that can wait for as long as nobody types a password: a
+/// locked keyring asks for one first. The async runtime has one thread for
+/// each processor, and with all of them waiting here nothing else in Aru went
+/// on, not even opening the notch. So it's told to use another meanwhile.
+fn patiently<T>(f: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor::MultiThread};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
 pub fn read(name: &str) -> Option<String> {
     try_read(name).ok().flatten()
 }
@@ -38,7 +50,7 @@ pub fn unreadable() -> String {
 /// Preserve keychain errors for callers that distinguish missing credentials.
 pub fn try_read(name: &str) -> Result<Option<String>, String> {
     check_name(name)?;
-    read_saved(name).map(|v| v.filter(|s| !s.is_empty()))
+    patiently(|| read_saved(name)).map(|v| v.filter(|s| !s.is_empty()))
 }
 
 pub fn write(name: &str, secret: &str) -> Result<(), String> {
@@ -46,12 +58,12 @@ pub fn write(name: &str, secret: &str) -> Result<(), String> {
         return Err("invalid secret".into());
     }
     check_name(name)?;
-    write_saved(name, secret)
+    patiently(|| write_saved(name, secret))
 }
 
 pub fn delete(name: &str) -> Result<(), String> {
     check_name(name)?;
-    delete_saved(name)
+    patiently(|| delete_saved(name))
 }
 
 /// Saves a throwaway value, reads it back and deletes it (`aru --diagnose`).
@@ -295,5 +307,28 @@ mod mac {
             k().remove(signins::MAIN);
             assert_eq!(signins::state(&k()), "none");
         }
+    }
+}
+
+#[cfg(test)]
+mod waiting {
+    /// Two threads, both waiting for a password: a third job still gets done.
+    #[test]
+    fn a_locked_keyring_doesnt_stop_the_rest() {
+        use std::sync::{Arc, Barrier};
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let typed = Arc::new(Barrier::new(3));
+        for _ in 0..2 {
+            let typed = typed.clone();
+            rt.spawn(async move { super::patiently(|| typed.wait()) });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt.spawn(async move { tx.send(()) });
+        let went_on = rx.recv_timeout(std::time::Duration::from_secs(5));
+        typed.wait();
+        assert!(went_on.is_ok());
+        // And without a runtime it simply runs.
+        assert_eq!(super::patiently(|| 1), 1);
     }
 }

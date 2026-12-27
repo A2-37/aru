@@ -1,6 +1,6 @@
 [package]
 name = "aru"
-version = "0.3.38"
+version = "0.3.39"
 description = "Aru: a hover notch plus mail, calendar, money and AI usage in one place."
 authors = ["Aru contributors"]
 edition = "2021"
@@ -37,7 +37,7 @@ chrono = "0.4"
 regex = "1"
 url = "2"
 walkdir = "2"
-tokio = { version = "1", features = ["macros", "rt", "time", "sync", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net"] }
 futures-util = { version = "0.3", default-features = false }
 ammonia = "4"
 html2text = "0.15"
