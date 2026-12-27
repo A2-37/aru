@@ -11,6 +11,8 @@ pub struct Seen {
     /// 0 for ordinary windows; menus, the Dock and floating panels are higher.
     pub layer: i64,
     pub visible: bool,
+    /// Drawn by macOS itself, like the sharing sign it puts on a captured window.
+    pub system: bool,
     pub titled: bool,
     pub rect: Rect,
 }
@@ -28,7 +30,7 @@ pub fn needed(stack: &[Seen], number: u32) -> Option<Rect> {
     let at = stack.iter().position(|w| w.number == number)?;
     let pinned = &stack[at];
     // The app's own sheets and pop-overs have no title. They belong on top.
-    let covers = |w: &Seen| w.layer == 0 && w.visible && (w.titled || w.pid != pinned.pid) && overlap(&w.rect, &pinned.rect);
+    let covers = |w: &Seen| w.layer == 0 && w.visible && !w.system && (w.titled || w.pid != pinned.pid) && overlap(&w.rect, &pinned.rect);
     stack[..at].iter().any(covers).then_some(pinned.rect)
 }
 
@@ -37,7 +39,7 @@ mod tests {
     use super::*;
 
     fn win(number: u32, pid: i32, x: i32) -> Seen {
-        Seen { number, pid, layer: 0, visible: true, titled: true, rect: Rect { x, y: 0, w: 100, h: 100 } }
+        Seen { number, pid, layer: 0, visible: true, system: false, titled: true, rect: Rect { x, y: 0, w: 100, h: 100 } }
     }
 
     #[test]
@@ -49,7 +51,7 @@ mod tests {
         assert_eq!(needed(&[win(2, 20, 99), pinned.clone()], 1), None, "side by side");
         assert_eq!(needed(&[win(2, 20, 50)], 1), None, "minimised or on another Space");
         assert_eq!(needed(&[win(3, 10, 20), pinned.clone()], 1), here, "another window of the same app");
-        for not in [Seen { layer: 25, ..win(2, 20, 0) }, Seen { visible: false, ..win(2, 20, 0) }, Seen { titled: false, ..win(2, 10, 0) }] {
+        for not in [Seen { layer: 25, ..win(2, 20, 0) }, Seen { visible: false, ..win(2, 20, 0) }, Seen { system: true, ..win(2, 20, 0) }, Seen { titled: false, ..win(2, 10, 0) }] {
             assert_eq!(needed(&[not.clone(), pinned.clone()], 1), None, "{not:?}");
         }
     }

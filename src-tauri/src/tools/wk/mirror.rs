@@ -248,6 +248,8 @@ fn capture(number: u32, take: u64, w: i32, h: i32) -> Result<Stream, String> {
         // At most 30 pictures a second, and only when something changes.
         let _: () = msg_send![&*config, setMinimumFrameInterval: CMTime { value: 1, timescale: 30, flags: 1, epoch: 0 }];
         let _: () = msg_send![&*config, setShowsCursor: Bool::NO];
+        // See-through where the window is: outside its round corners.
+        let _: () = msg_send![&*config, setPixelFormat: u32::from_be_bytes(*b"BGRA")];
         let can: Bool = msg_send![&*config, respondsToSelector: objc2::sel!(setIgnoreShadowsSingleWindow:)];
         if can.as_bool() {
             let _: () = msg_send![&*config, setIgnoreShadowsSingleWindow: Bool::YES];

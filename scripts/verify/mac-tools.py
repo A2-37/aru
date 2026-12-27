@@ -41,20 +41,31 @@ SRC = cg.CGEventSourceCreate(1)
 SHIFT, OPTION, COMMAND = 0x20000, 0x80000, 0x100000
 KEYS = dict(zip("asdfghjklzxcvbnmqwertyuiop", [0, 1, 2, 3, 5, 4, 38, 40, 37, 6, 7, 8, 9, 11, 45, 46, 12, 13, 14, 15, 17, 16, 32, 34, 31, 35]))
 KEYS |= {";": 41, " ": 49}
-RETURN, DELETE, ESC, SPACE = 36, 51, 53, 49
+RETURN, DELETE, ESC, SPACE, SHIFT_KEY = 36, 51, 53, 49, 56
+
+
+def press(code, down, flags):
+    ev = cg.CGEventCreateKeyboardEvent(SRC, code, down)
+    cg.CGEventSetFlags(ev, flags)
+    cg.CGEventPost(0, ev)
+    time.sleep(0.03)
 
 
 def key(code, flags=0):
     for down in (True, False):
-        ev = cg.CGEventCreateKeyboardEvent(SRC, code, down)
-        cg.CGEventSetFlags(ev, flags)
-        cg.CGEventPost(0, ev)
-        time.sleep(0.03)
+        press(code, down, flags)
 
 
 def write(text):
     for c in text:
-        key(KEYS[c.lower()], SHIFT if c.isupper() else 0)
+        # A capital the way hands do it: Shift goes down first and up last.
+        if c.isupper():
+            press(SHIFT_KEY, True, SHIFT)
+            key(KEYS[c.lower()], SHIFT)
+            time.sleep(0.15)
+            press(SHIFT_KEY, False, 0)
+        else:
+            key(KEYS[c])
 
 
 def mouse(kind, x, y):
@@ -118,8 +129,10 @@ def copy():
     return next((w[3:] for w in windows() if w[0].lower() == "aru" and w[1] == "Aru pin"), None)
 
 
-def pixel(bmp, x, y):
+def pixel(name, x, y):
     """The colour at a point of the screen, from a picture of all of it."""
+    bmp = os.path.join(WORK, f"{name}.bmp")
+    subprocess.run(["sips", "-s", "format", "bmp", os.path.join(SHOTS, f"{name}.png"), "--out", bmp], capture_output=True)
     d = open(bmp, "rb").read()
     at, w, h, bits = (int.from_bytes(d[a:a + 4], "little", signed=True) for a in (10, 18, 22, 28))
     bits &= 0xFFFF
@@ -233,7 +246,8 @@ try:
     key(RETURN)
     time.sleep(4)
     shot("pin-said")
-    check("no copy while the window is in full view", copy() is None, str(copy()))
+    ok = copy() is None
+    check("no copy while the window is in full view", ok, "" if ok else str([w for w in windows() if w[2] < 25]))
 
     cover = Page("Cover", (100, 150, 800, 550))
     cover.do("set COVER")
@@ -243,11 +257,12 @@ try:
     at = copy()
     shot("pin-covered")
     check("covered, its copy is on top in the same place", ok and [round(v) for v in at] == [200, 200, 600, 400], str(at))
+    corner = pixel("pin-covered", 200.5, 200.5)
+    check("its corners are see-through", min(corner) > 120, str(corner))
     page.do("colour red")
     time.sleep(1)
     shot("pin-live")
-    subprocess.run(["sips", "-s", "format", "bmp", os.path.join(SHOTS, "pin-live.png"), "--out", os.path.join(WORK, "live.bmp")], capture_output=True)
-    r, g, b = pixel(os.path.join(WORK, "live.bmp"), 700, 550)
+    r, g, b = pixel("pin-live", 700, 550)
     check("the copy follows what changes", r > 180 and g < 130 and b < 130, f"{r},{g},{b}")
 
     click(500, 450)

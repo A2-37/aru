@@ -4,7 +4,7 @@
 import AppKit
 
 final class Page: NSObject, NSTextViewDelegate, NSApplicationDelegate {
-    let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
 
     func applicationDidFinishLaunching(_ note: Notification) {
