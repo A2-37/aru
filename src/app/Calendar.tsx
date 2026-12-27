@@ -13,6 +13,7 @@ import { eventLength, eventWhen, lengthText } from "../lib/event-times";
 import { CopyLink, Linked } from "../ui/links";
 import { Notice, Spinner, Switch } from "../ui/controls";
 import { SyncNotice } from "./SyncNotice";
+import { useSignInAgain } from "../lib/signin";
 import { friendlySyncError, needsSignIn } from "../lib/syncerror";
 import { AddAccount, CalendarStep } from "./AddAccount";
 
@@ -437,6 +438,14 @@ function EventEditor({ initial, onClose, onSaved }: { initial: MyEvent; onClose:
   const [saveTo, setSaveTo] = useState<string | null>(null);
   const target = editing ? MY_EVENTS : (saveTo ?? pickSaveTo(googles.data ?? []));
   const [reauth, setReauth] = useState(false);
+  const signIn = useSignInAgain(
+    () => {
+      setReauth(false);
+      setErr(null);
+    },
+    // The button lives inside the message, so that stays while Aru waits.
+    (why) => why && setErr(why),
+  );
 
   // Moving the start time keeps the length, like Google Calendar.
   const moveFrom = (v: string) => {
@@ -591,19 +600,9 @@ function EventEditor({ initial, onClose, onSaved }: { initial: MyEvent; onClose:
                   type="button"
                   className="btn primary sm"
                   disabled={busy}
-                  onClick={() => {
-                    setBusy(true);
-                    api
-                      .accountAdd(target)
-                      .then(() => {
-                        setReauth(false);
-                        setErr(null);
-                      })
-                      .catch((x) => setErr(errText(x)))
-                      .finally(() => setBusy(false));
-                  }}
+                  onClick={() => signIn.start(target)}
                 >
-                  Sign in again
+                  {signIn.waiting ? "Open Google again" : "Sign in again"}
                 </button>
               </>
             )}

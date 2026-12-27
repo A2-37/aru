@@ -259,6 +259,12 @@ pub async fn account_add(app: AppHandle, state: State<'_, AppState>, hint: Optio
     Ok(email)
 }
 
+/// Stop waiting for Google's page.
+#[tauri::command]
+pub fn account_add_cancel() {
+    oauth::cancel_sign_ins();
+}
+
 /// Server and app-password page for a typed email (setup screen).
 #[tauri::command]
 pub async fn mail_guess(state: State<'_, AppState>, email: String) -> R<mail::Guess> {

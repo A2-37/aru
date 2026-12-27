@@ -592,6 +592,7 @@ pub fn run() {
             commands::google_apis_off,
             commands::accounts_list,
             commands::account_add,
+            commands::account_add_cancel,
             commands::account_remove,
             commands::mail_guess,
             commands::imap_account_add,

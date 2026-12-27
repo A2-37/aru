@@ -362,6 +362,7 @@ export const api = {
   googleApisOff: (email: string) => call<string | null>("google_apis_off", { email }),
   accounts: () => call<Account[]>("accounts_list"),
   /** `fresh`: sign in with the key that was just made. */
+  accountAddCancel: () => call<void>("account_add_cancel"),
   accountAdd: (hint?: string, fresh = false) => call<string>("account_add", { hint: hint ?? null, fresh }),
   accountRemove: (email: string) => call<void>("account_remove", { email }),
   mailGuess: (email: string) => call<MailGuess>("mail_guess", { email }),

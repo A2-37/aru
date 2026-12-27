@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errText } from "../lib/api";
 import { Notice, Spinner } from "../ui/controls";
 import { GoogleG } from "../ui/GoogleG";
+import { SIGN_IN_CANCELLED, useCameBack } from "../lib/signin";
 import { friendlyGoogleSignInError } from "../lib/syncerror";
 import { stepIndex } from "../lib/step-index";
 
@@ -294,7 +295,9 @@ export function GoogleSignIn({ email, start, onAdded }: { email: string; /** The
   // Only the latest try may change the screen: an abandoned one still ends
   // by itself, minutes later.
   const attempt = useRef(0);
+  const lastFresh = useRef(false);
   const pressed = useRef(false);
+  const back = useCameBack(busy);
   useEffect(() => {
     live.current = true;
     return () => {
@@ -309,17 +312,30 @@ export function GoogleSignIn({ email, start, onAdded }: { email: string; /** The
     else onAdded(who);
   };
   const go = async (fresh = false) => {
-    const mine = ++attempt.current;
+    lastFresh.current = fresh;
+    let mine = ++attempt.current;
     setBusy(true);
     setErr(null);
     try {
       const who = await api.accountAdd(hint, fresh);
+      // Whichever of Google's pages was finished, that's the one that counts.
+      if (attempt.current !== mine) mine = ++attempt.current;
+      setMaking(false);
       await finish(who, mine);
     } catch (e) {
-      if (live.current && attempt.current === mine) setErr(friendlyGoogleSignInError(errText(e)));
+      if (live.current && attempt.current === mine && errText(e) !== SIGN_IN_CANCELLED) setErr(friendlyGoogleSignInError(errText(e)));
     } finally {
       if (live.current && attempt.current === mine) setBusy(false);
     }
+  };
+  const again = () => void go(lastFresh.current);
+  const cancel = () => {
+    attempt.current++;
+    setBusy(false);
+    setMaking(false);
+    setPaste(false);
+    setErr(null);
+    void api.accountAddCancel().catch(() => undefined);
   };
   const openSetup = () => void openUrl(consoleFor(QUICK_SETUP, email)).catch(() => undefined);
   const makeKey = () => {
@@ -393,6 +409,9 @@ export function GoogleSignIn({ email, start, onAdded }: { email: string; /** The
           <button type="button" className="btn ghost sm" onClick={() => setLong(true)}>
             Page not working?
           </button>
+          <button type="button" className="btn ghost sm" onClick={cancel}>
+            Cancel
+          </button>
         </div>
         {paste && <PasteKey onSaved={gotKey} />}
       </div>
@@ -401,10 +420,25 @@ export function GoogleSignIn({ email, start, onAdded }: { email: string; /** The
   return (
     <div className="add-step">
       <div className="row">
-        <button type="button" className="btn primary gbtn" onClick={() => (ready ? void go() : makeKey())} disabled={busy || ready === null}>
-          {busy ? <Spinner /> : <GoogleG />} {busy ? "Finish signing in in your browser…" : "Sign in with Google"}
+        <button type="button" className="btn primary gbtn" onClick={() => (busy ? again() : ready ? void go() : makeKey())} disabled={(busy && !back) || ready === null}>
+          {busy && !back ? <Spinner /> : <GoogleG />} {busy && !back ? "Finish signing in in your browser…" : "Sign in with Google"}
         </button>
+        {busy && !back && (
+          <button type="button" className="btn" onClick={again}>
+            Open the page again <ExternalLink />
+          </button>
+        )}
+        {busy && (
+          <button type="button" className="btn ghost" onClick={cancel}>
+            Cancel
+          </button>
+        )}
       </div>
+      {busy && back && (
+        <p className="srow-h" role="status">
+          Not signed in yet. Closed Google's page? Press the button again. If it's still open, you can finish there.
+        </p>
+      )}
       {ready ? (
         <p className="faint srow-h">
           On Google's page, tick every box and press Continue. Google shows an error?{" "}
