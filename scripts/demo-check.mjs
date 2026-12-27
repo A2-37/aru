@@ -1182,6 +1182,41 @@ await scenario("F02-new-event-over-tour", "fresh", async (page) => {
   return (await page.locator(".tour").count()) ? "the tour still covers the new event" : "";
 });
 
+// G01: Sign in with Google from nothing. The notch offers it, the main window
+// goes straight to Google's page, and the key landing in Downloads is enough
+// to finish. An account already set up needs no key, and an API Google left
+// off gets its one last step.
+await scenario("G01-google-on-the-notch", "w=notch&fresh", async (page) => {
+  await page.evaluate(() => window.__aruEmit("notch:hover", true));
+  await page.clock.runFor(1500);
+  const bay = page.getByRole("button", { name: /^Mail/ }).filter({ hasText: "Sign in with Google" }).first();
+  if (!(await bay.locator(".gline svg").count())) return "Home doesn't offer Sign in with Google";
+  await bay.click();
+  await page.clock.runFor(1500);
+  const button = page.getByRole("button", { name: "Sign in with Google", exact: true });
+  await button.waitFor({ timeout: 3000 });
+  return (await page.getByRole("button", { name: "Other email" }).count()) ? "" : "no way in for other mail";
+});
+await scenario("G01-google-first-time", "fresh", async (page) => {
+  await page.getByRole("button", { name: /Skip tour/ }).click();
+  await page.evaluate(() => window.__aruEmit("navigate", "setup:google"));
+  await page.getByText("Waiting for the download").waitFor({ timeout: 3000 });
+  await page.evaluate(() => { window.__aruKeyDownloaded = true; window.__aruApisOff = true; });
+  await page.clock.runFor(2000);
+  await page.getByText("One last press").waitFor({ timeout: 3000 });
+  await page.evaluate(() => { window.__aruApisOff = false; });
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByText("you@gmail.com is connected").waitFor({ timeout: 3000 });
+  return "";
+});
+await scenario("G01-google-in-settings", "", async (page) => {
+  await page.evaluate(() => window.__aruEmit("navigate", "settings"));
+  const button = page.getByRole("button", { name: "Sign in with Google", exact: true });
+  await button.click();
+  await page.waitForTimeout(300);
+  return (await page.getByText("Waiting for the download").count()) ? "asked for a new key although one is saved" : "";
+});
+
 // U01: Aru's own tooltips. Shown after a short rest, on screen, never in the
 // way of a click, and the title is back once the pointer leaves.
 await scenario("U01-tooltips", "", async (page) => {

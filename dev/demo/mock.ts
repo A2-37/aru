@@ -340,8 +340,9 @@ const responses: Record<string, (a: any) => unknown> = {
     can_stay_over: !IS_MAC,
   }),
   autostart_get: () => true,
-  google_client_ready: () => !FRESH && !(window as any).__aruNoGoogleKey,
+  google_client_ready: () => (window as any).__aruKeyDownloaded || (!FRESH && !(window as any).__aruNoGoogleKey),
   google_client_find: () => !!(window as any).__aruKeyDownloaded,
+  google_apis_off: () => ((window as any).__aruApisOff ? "https://console.cloud.google.com/flows/enableapi" : null),
   google_client_save: () => null,
   account_add: (a) => { if ((window as any).__aruBlocked) throw "Sign-in didn't finish."; return a.hint ?? "you@gmail.com"; },
   mail_guess: (a) => {

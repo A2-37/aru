@@ -148,23 +148,34 @@ pub struct Account {
     pub has_calendar: bool,
 }
 
+/// Can Google's sign-in page open straight away, or does this account (none
+/// given: a new one) need its key made first?
 #[tauri::command(async)]
-pub fn google_client_ready() -> bool {
-    oauth::load_client().is_some()
+pub fn google_client_ready(state: State<AppState>, email: Option<String>) -> bool {
+    oauth::client_ready(&state, email.as_deref())
 }
 
+/// `shared`: the key from the seven-step guide, which any account may use.
 #[tauri::command(async)]
-pub fn google_client_save(id_or_json: String, secret: String) -> R<()> {
-    oauth::save_client(&oauth::parse_client_input(&id_or_json, &secret)?)
+pub fn google_client_save(id_or_json: String, secret: String, shared: bool) -> R<()> {
+    oauth::save_client(&oauth::parse_client_input(&id_or_json, &secret)?, shared)
 }
 
-/// The setup guide's last step: find the Google key file the user just
-/// downloaded (client_secret_….json in Downloads) or the JSON they copied,
-/// and save it. True once a key is saved.
+/// The setup's last step: find the Google key file the user just downloaded
+/// (client_secret_….json in Downloads) or the JSON they copied, and save it.
+/// True once a key Aru didn't have yet is saved.
 #[tauri::command(async)]
-pub fn google_client_find() -> bool {
-    let found = oauth::find_downloaded_client().or_else(copied_google_client);
-    found.is_some_and(|c| oauth::save_client(&c).is_ok())
+pub fn google_client_find(state: State<AppState>, shared: bool) -> bool {
+    let known = oauth::known_clients(&state);
+    let found = oauth::find_downloaded_client(&known).or_else(|| copied_google_client().filter(|c| !known.contains(&c.id)));
+    found.is_some_and(|c| oauth::save_client(&c, shared).is_ok())
+}
+
+/// Google's page to turn on Gmail and Calendar, when they're off for this
+/// account's key. None when both work.
+#[tauri::command]
+pub async fn google_apis_off(state: State<'_, AppState>, email: String) -> R<Option<String>> {
+    Ok(if crate::google::apis_off(&state, &email).await { oauth::enable_apis_url(&state, &email) } else { None })
 }
 
 /// A Google key JSON copied to the clipboard instead of downloaded.
@@ -238,9 +249,9 @@ fn open_outside(app: &AppHandle, target: &str) -> R<()> {
 }
 
 #[tauri::command]
-pub async fn account_add(app: AppHandle, state: State<'_, AppState>, hint: Option<String>) -> R<String> {
+pub async fn account_add(app: AppHandle, state: State<'_, AppState>, hint: Option<String>, fresh: Option<bool>) -> R<String> {
     let opener = app.clone();
-    let email = oauth::add_account(&state, |url| open_outside(&opener, url), hint).await?;
+    let email = oauth::add_account(&state, |url| open_outside(&opener, url), hint, fresh.unwrap_or(false)).await?;
     let _ = app.emit("accounts:changed", &email);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.set_focus();

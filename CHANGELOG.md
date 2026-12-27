@@ -4,6 +4,7 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Sign in with Google is one button now,** on the notch, in Settings and in the tour. The first time, Google opens one page that's already filled in: tick, Continue, Download, and Aru does the rest. That replaces seven steps, and with it goes the "Google hasn't verified this app" page and the weekly sign-outs. After that it's one click. Accounts you already added stay as they are.
 - **Star and Share, at the top.** Two small buttons on the open notch and the main window. Star opens Aru's GitHub page. Share opens a post on X or LinkedIn that you finish yourself.
 
 ## [0.3.39](docs/releases/v0.3.39.md)

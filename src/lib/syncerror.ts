@@ -8,6 +8,12 @@ export function missingPermission(error: string | null | undefined): boolean {
   return !!error && (error.includes(MISSING_PERMISSION) || /missing a permission/i.test(error));
 }
 
+/** Gmail or Calendar is off in the Google project this account's key is in
+ * (API_OFF in google/mod.rs). Signing in again doesn't help: Google's own page does. */
+export function apisOff(error: string | null | undefined): boolean {
+  return !!error && error.includes("isn't turned on for Aru's key");
+}
+
 /** Signing in again fixes it: an expired sign-in or a permission left unticked. */
 export function needsSignIn(error: string | null | undefined): boolean {
   return !!error && (error.includes(SIGN_IN_AGAIN) || missingPermission(error));
@@ -38,7 +44,7 @@ export function friendlyGoogleSignInError(error: string): string {
   if (e.includes("access_denied"))
     return "Sign-in was cancelled on Google's page, so nothing was connected. Press Sign in with Google to try again whenever you like.";
   if (e.includes("timed out"))
-    return 'The browser sign-in wasn\'t finished. If Google said "Access blocked", add yourself as a test user on the Audience page, then try again.';
+    return 'The browser sign-in wasn\'t finished. If Google showed an error, press Set this account up again. (Made your key in the seven steps and Google says "Access blocked"? Add yourself as a test user on the Audience page.)';
   if (missingPermission(error))
     return "A box was left unticked on Google's page, so Aru can't read this account's mail. Press Sign in with Google again and tick every box (or Select all) before Continue.";
   if (needsSignIn(error) || e.includes("invalid_grant"))
@@ -46,7 +52,7 @@ export function friendlyGoogleSignInError(error: string): string {
   if (/^offline:/.test(e.trim()) || e.includes("error sending request") || e.includes("dns") || e.includes("connect"))
     return "Can't reach Google right now. Check your internet connection and try again.";
   if (e.includes("invalid_client") || e.includes("unauthorized_client"))
-    return "Google didn't accept the key. Make the key again (last step, Desktop app) and Aru will pick up the new file.";
+    return "Google didn't accept the key. Press Set this account up again: it takes about a minute.";
   if (e.includes("state did not match")) return "That sign-in tab was from an earlier try. Press Sign in with Google again.";
   return "Sign-in didn't finish. Press Sign in with Google to try again.";
 }

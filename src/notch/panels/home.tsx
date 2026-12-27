@@ -9,6 +9,7 @@ import { duration, money, relative, time } from "../../lib/format";
 import { dayBounds, todayMoney } from "../../lib/moneytoday";
 import { homeCurrency } from "../../lib/convert";
 import { useAsync, useEvent, useNow, useSettings } from "../../lib/hooks";
+import { GoogleG } from "../../ui/GoogleG";
 import { Led } from "../../ui/Led";
 import { useNotch } from "../data";
 import { mailCopy } from "../../lib/mailsummary";
@@ -104,7 +105,16 @@ export function HomePanel({ go }: PanelProps) {
         <h2 className="bay-h">Mail</h2>
         {/* A zero only says "read" once the checks behind it succeeded. */}
         {mail.led != null && <Led text={mail.led} dot={3} label={mail.label} fit />}
-        <p className="muted">{mail.line}</p>
+        {d.mail.state === "none" ? (
+          <>
+            <p className="gline">
+              <GoogleG /> Sign in with Google
+            </p>
+            <p className="faint">or add any other email</p>
+          </>
+        ) : (
+          <p className="muted">{mail.line}</p>
+        )}
         {newest && (
           <p className="home-newest faint">
             <b>{newest.from_name || newest.from}</b> {newest.subject || "(no subject)"}

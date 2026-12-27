@@ -38,6 +38,14 @@ const NAV: { id: string; label: string; icon: IconType }[] = [
 /** Routes are plain strings so the notch can deep-link: "inbox:all",
  *  "inbox:you@gmail.com", "inbox:you@gmail.com#<message id>", "calendar",
  *  "calendar:new" (a new event), "calendar:connect", "money", "settings". */
+/** "setup" isn't a page: it opens the email setup over the current one.
+ * "setup:google" is "Sign in with Google", pressed on the notch. */
+function openSetup(view: string | null): boolean {
+  if (view !== "setup" && view !== "setup:google") return false;
+  setupOpen.set(view === "setup" || "google");
+  return true;
+}
+
 export function App() {
   // The window is made on demand, so the notch's deep link arrives as
   // `?view=` when it opens and as a "navigate" event once it exists.
@@ -46,12 +54,11 @@ export function App() {
     // They pressed something on the notch: they've found their way around,
     // and the tour would sit on top of what they asked for.
     if (tourOpen.get()) closeTour();
-    // "setup" isn't a page: it opens the email setup guide over the current one.
-    if (v === "setup") return setupOpen.set(true);
+    if (openSetup(v)) return;
     setRoute(routeFor(v));
   });
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("view") === "setup") setupOpen.set(true);
+    openSetup(new URLSearchParams(location.search).get("view"));
   }, []);
   const [section, arg = ""] = splitRoute(route);
   const [account, message = null] = arg.split("#");
@@ -96,14 +103,14 @@ export function App() {
   }, []);
   // After the tour, the email setup guide only if the user chose "Connect
   // email" (and has no account yet). Skip, Esc and Done just close it.
-  const closeTour = (wantSetup?: boolean) => {
+  const closeTour = (wantSetup?: boolean | "google") => {
     tourOpen.set(false);
     void set(TOUR_DONE, "1");
     if (!wantSetup) return;
     void api
       .accounts()
-      .then((accts) => !accts.length && setupOpen.set(true))
-      .catch(() => setupOpen.set(true));
+      .then((accts) => !accts.length && setupOpen.set(wantSetup))
+      .catch(() => setupOpen.set(wantSetup));
   };
 
   const answerStar = (open: boolean) => {
@@ -114,8 +121,8 @@ export function App() {
 
   return (
     <div className="app">
-      <TitleBar busy={tour || setup} onStar={() => answerStar(false)} />
-      <nav className="rail" aria-label="Sections" inert={tour || setup}>
+      <TitleBar busy={tour || !!setup} onStar={() => answerStar(false)} />
+      <nav className="rail" aria-label="Sections" inert={tour || !!setup}>
         {NAV.map((n, i) => (
           <Fragment key={n.id}>
             {n.id === "settings" && askStar && <StarLine onAnswer={answerStar} />}
@@ -135,7 +142,7 @@ export function App() {
           </Fragment>
         ))}
       </nav>
-      <main className="view" inert={tour || setup} aria-label={NAV.find((item) => item.id === section)?.label}>
+      <main className="view" inert={tour || !!setup} aria-label={NAV.find((item) => item.id === section)?.label}>
         {section === "inbox" && <InboxView account={account || "all"} message={message} unread={unread.data ?? []} onCount={count} onAccount={(a) => setRoute(`inbox:${a}`)} goSettings={() => setRoute("settings")} />}
         {section === "calendar" && <CalendarView open={arg} onOpened={() => setRoute("calendar")} goSettings={() => setRoute("settings")} />}
         {section === "money" && <MoneyView />}
@@ -144,7 +151,7 @@ export function App() {
         {section === "settings" && <SettingsView />}
       </main>
       {tour && <Tour onClose={closeTour} />}
-      {setup && !tour && <EmailSetup onClose={() => setupOpen.set(false)} goInbox={() => setRoute("inbox:all")} />}
+      {setup && !tour && <EmailSetup key={String(setup)} google={setup === "google"} onClose={() => setupOpen.set(false)} goInbox={() => setRoute("inbox:all")} />}
     </div>
   );
 }

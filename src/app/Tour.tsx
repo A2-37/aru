@@ -7,6 +7,7 @@ import { IS_LINUX, IS_MAC, LINUX_CAN, THIS_COMPUTER } from "../lib/platform";
 import { prettyHotkey } from "../notch/command";
 import { PANELS, panelById } from "../notch/panels";
 import { ConnectClaude } from "../notch/panels/ai";
+import { GoogleG } from "../ui/GoogleG";
 import { Led } from "../ui/Led";
 import { Seg } from "../ui/controls";
 
@@ -36,7 +37,7 @@ const FIRST: [id: string, what: string][] = [
  * ends on optional first things to set up (a timer, email, Claude Code). Skip
  * and Esc just close it; email setup opens only when asked for.
  */
-export function Tour({ onClose }: { onClose: (setup?: boolean) => void }) {
+export function Tour({ onClose }: { onClose: (setup?: boolean | "google") => void }) {
   const { s, set } = useSettings();
   const [i, setI] = useState(0);
   const [opened, setOpened] = useState(false);
@@ -216,10 +217,13 @@ export function Tour({ onClose }: { onClose: (setup?: boolean) => void }) {
               <Inbox aria-hidden />
               <div className="grow">
                 <b>Mail, calendar and money</b>
-                <span className="faint">Gmail, iCloud, Yahoo and most other mail.</span>
+                <span className="faint">Gmail with Google, or iCloud, Yahoo and most other mail.</span>
               </div>
-              <button className="btn sm" onClick={() => onClose(true)}>
-                Connect email
+              <button className="btn sm" onClick={() => onClose("google")}>
+                <GoogleG /> Sign in with Google
+              </button>
+              <button className="btn ghost sm" onClick={() => onClose(true)}>
+                Other email
               </button>
             </li>
             <li>

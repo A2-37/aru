@@ -4,25 +4,31 @@ import { useEffect, useState } from "react";
 import { api, errText, MY_EVENTS, type Account, type CalEvent, type CalStatus } from "../../lib/api";
 import { addDays, dayMonth, hoursMinutes, money, moneyShort, relative, startOfDay, time, weekdayLong } from "../../lib/format";
 import { useAsync, useEvent, useNow } from "../../lib/hooks";
+import { GoogleG } from "../../ui/GoogleG";
 import { Led } from "../../ui/Led";
 import { CopyLink, Linked } from "../../ui/links";
 import { meetingUrl } from "../../lib/links";
 import { useNotch } from "../data";
 import { LATEST_MAX } from "../latestmail";
-import { friendlyGoogleSignInError, friendlySyncError, missingPermission, needsSignIn } from "../../lib/syncerror";
+import { friendlyGoogleSignInError, friendlySyncError, apisOff, missingPermission, needsSignIn } from "../../lib/syncerror";
 import { THIS_COMPUTER } from "../../lib/platform";
 import { mailCopy } from "../../lib/mailsummary";
 
 function NotConnected({ what }: { what: string }) {
   return (
     <div className="empty">
-      <h3>Connect your email</h3>
+      <h3>Connect your Gmail</h3>
       <p>
         {what} It all stays on {THIS_COMPUTER}.
       </p>
-      <button className="btn primary" onClick={() => void api.openMain("setup")}>
-        Connect email
-      </button>
+      <div className="row">
+        <button className="btn primary" onClick={() => void api.openMain("setup:google")}>
+          <GoogleG /> Sign in with Google
+        </button>
+        <button className="btn" onClick={() => void api.openMain("setup")}>
+          Other email
+        </button>
+      </div>
     </div>
   );
 }
@@ -103,7 +109,8 @@ const SIGNED_OUT = "Google signed Aru out of this account. Sign in again to keep
 
 /** Signing in again fixes a Google account that can't sync (expired sign-in,
  *  a permission left unticked), unless the problem is only the network. */
-export function rowAction(a: Pick<Account, "kind" | "needs_auth">, error: string | null | undefined): "signin" | "settings" | "inbox" {
+export function rowAction(a: Pick<Account, "kind" | "needs_auth">, error: string | null | undefined): "signin" | "enable" | "settings" | "inbox" {
+  if (a.kind === "google" && !a.needs_auth && apisOff(error)) return "enable";
   if (a.needs_auth || needsSignIn(error)) return a.kind === "google" ? "signin" : "settings";
   if (!error || /^offline:/i.test(error.trim())) return "inbox";
   return a.kind === "google" ? "signin" : "settings";
@@ -126,12 +133,14 @@ function AccountRow({ account: a, error, primary }: { account: Account; error?: 
     state === "busy" ? "Finish in your browser…"
     : state === "done" ? "Signed in"
     : state === "error" ? "Try again"
+    : action === "enable" ? "Turn on Gmail"
     : missingPermission(error) ? "Tick every box"
     : a.needs_auth || needsSignIn(error) ? "Sign in again"
     : error ? (action === "signin" ? "Can't sync · Sign in again" : "Can't sync")
     : null;
   const onClick = () => {
     if (action === "inbox") return void api.openMain(`inbox:${a.email}`);
+    if (action === "enable") return void api.googleApisOff(a.email).then((url) => (url ? openUrl(url) : undefined)).catch(() => undefined);
     if (action === "settings") return void api.openMain("settings");
     if (state === "busy") return;
     setState("busy");
