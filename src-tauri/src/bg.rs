@@ -215,11 +215,13 @@ pub fn start(app: &AppHandle) {
         }
         spawn_paced("aru-timers", Duration::from_millis(500), move || {
             let st = app.state::<AppState>();
-            let done = st.timers.lock().map(|mut t| t.tick(chrono::Utc::now().timestamp_millis())).unwrap_or_default();
-            if !done.is_empty() {
+            let now = chrono::Utc::now().timestamp_millis();
+            if st.timers.lock().is_ok_and(|t| t.due(now)) {
+                let pomo = commands::pomodoro(&st);
+                let done = st.timers.lock().map(|mut t| t.tick(now, pomo)).unwrap_or_default();
                 for t in &done {
                     let (title, body) = match t.kind.as_str() {
-                        "focus" => ("Focus done".to_string(), "Take a 5 minute break".to_string()),
+                        "focus" => ("Focus done".to_string(), format!("Take a {} minute break", pomo.break_ms / 60_000)),
                         "break" => ("Break over".to_string(), "Back to focus".to_string()),
                         _ => ("Timer done".to_string(), t.label.clone()),
                     };

@@ -364,6 +364,7 @@ const REPEATS: { value: MyEvent["repeat"]; label: string }[] = [
   { value: "weekdays", label: "Every weekday (Mon–Fri)" },
   { value: "weekly", label: "Every week" },
   { value: "monthly", label: "Every month" },
+  { value: "yearly", label: "Every year" },
 ];
 
 /** Local midnight of `dayMs` plus `half` half-hours (DST-safe). */

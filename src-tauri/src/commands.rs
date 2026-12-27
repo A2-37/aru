@@ -1153,6 +1153,12 @@ pub fn save_timers(state: &AppState) {
     }
 }
 
+/// How long the Pomodoro's blocks last now.
+pub fn pomodoro(state: &AppState) -> crate::timers::Pomodoro {
+    use crate::timers::{Pomodoro, BREAK_KEY, FOCUS_KEY};
+    Pomodoro::from_settings(setting(state, FOCUS_KEY).as_deref(), setting(state, BREAK_KEY).as_deref())
+}
+
 /// Restore checkpointed timers on start, before the timer loop runs.
 /// Returns the labels of timers that ran out while Aru was closed. A
 /// checkpoint that can't be read is dropped: Aru starts with no timers
@@ -1160,7 +1166,7 @@ pub fn save_timers(state: &AppState) {
 pub fn restore_timers(state: &AppState) -> Vec<String> {
     let saved = state.db.lock().ok().and_then(|db| db::get_setting(&db, crate::timers::CHECKPOINT_KEY));
     let Some(json) = saved else { return vec![] };
-    match crate::timers::Timers::restore(&json, now_ms()) {
+    match crate::timers::Timers::restore(&json, now_ms(), pomodoro(state)) {
         Ok(r) => {
             if let Ok(mut t) = state.timers.lock() {
                 *t = r.timers;

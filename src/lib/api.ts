@@ -68,7 +68,7 @@ export type MyEvent = {
   location: string;
   notes: string;
   color: string;
-  repeat: "" | "daily" | "weekdays" | "weekly" | "monthly";
+  repeat: "" | "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
 };
 /** The calendar name for the user's own events, in `calendar.hidden` and `CalEvent.account`. */
 export const MY_EVENTS = "local";
