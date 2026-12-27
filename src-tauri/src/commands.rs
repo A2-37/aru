@@ -1543,8 +1543,8 @@ pub async fn downloads_list(days: u64) -> R<Vec<controls::Download>> {
 }
 
 #[tauri::command]
-pub fn show_in_folder(path: String) -> R<()> {
-    controls::show_in_folder(&path)
+pub async fn show_in_folder(path: String) -> R<()> {
+    blocking(move || controls::show_in_folder(&path)).await?
 }
 
 #[tauri::command]

@@ -80,6 +80,12 @@ pub fn start(app: &AppHandle) {
     imp::start(app);
 }
 
+/// Set the shortcuts again: another window manager may allow them.
+#[cfg(target_os = "linux")]
+pub fn reload_keys(app: &AppHandle) {
+    imp::reload_keys(app);
+}
+
 /// Put the window you're using into zone `index` on its own screen.
 pub fn snap(index: usize) -> Result<String, String> {
     let cfg = config();

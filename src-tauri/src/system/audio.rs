@@ -163,10 +163,18 @@ pub fn parse_volume_settings(s: &str) -> (Option<f32>, Option<f32>, bool) {
 mod imp {
     use super::*;
     use crate::system::macos::osascript;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use crate::system::levels::coreaudio::{get, DEFAULT_INPUT, SYSTEM};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
 
-    /// Microphone level to go back to when unmuted (percent).
-    static MIC_BEFORE: AtomicU32 = AtomicU32::new(75);
+    /// The level (percent) each microphone goes back to when unmuted.
+    static MICS_BEFORE: Mutex<Option<HashMap<u32, u32>>> = Mutex::new(None);
+    /// For one Aru didn't mute itself.
+    const USUAL: u32 = 75;
+
+    fn before<T>(f: impl FnOnce(&mut HashMap<u32, u32>) -> T) -> T {
+        f(MICS_BEFORE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
+    }
 
     pub fn mixer() -> Result<Mixer, String> {
         let (out, input, muted) = parse_volume_settings(&osascript("get volume settings")?);
@@ -180,15 +188,17 @@ mod imp {
         osascript(&format!("set volume output muted {on}")).map(|_| ())
     }
     pub fn set_mic_mute(on: bool) -> Result<(), String> {
+        let mic = get::<u32>(SYSTEM, DEFAULT_INPUT).unwrap_or(0);
         if on {
             if let (_, Some(now), _) = parse_volume_settings(&osascript("get volume settings")?) {
                 if now > 0.0 {
-                    MIC_BEFORE.store((now * 100.0).round() as u32, Ordering::SeqCst);
+                    before(|b| b.insert(mic, (now * 100.0).round() as u32));
                 }
             }
             osascript("set volume input volume 0").map(|_| ())
         } else {
-            osascript(&format!("set volume input volume {}", MIC_BEFORE.load(Ordering::SeqCst).max(1))).map(|_| ())
+            let level = before(|b| b.get(&mic).copied()).unwrap_or(USUAL);
+            osascript(&format!("set volume input volume {}", level.max(1))).map(|_| ())
         }
     }
     pub fn set_app_volume(_pid: u32, _v: f32) -> Result<(), String> {
@@ -212,18 +222,39 @@ mod imp {
         run("pactl", args)
     }
 
-    pub fn mixer() -> Result<Mixer, String> {
-        if !has("pactl") {
-            let out = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).map_err(|_| "No sound server found (pactl or wpctl).".to_string())?;
-            let (volume, muted) = parse_wpctl(&out).ok_or("unreadable volume")?;
-            let mic = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).ok().and_then(|o| parse_wpctl(&o)).map(|v| v.1);
-            return Ok(Mixer { volume, muted, mic_muted: mic, apps: vec![] });
+    /// pactl's way, or wpctl's where pactl is missing or finds no server (a
+    /// PipeWire without its PulseAudio part).
+    pub(super) fn either<T>(pactl: Option<impl FnOnce() -> Result<T, String>>, wpctl: Option<impl FnOnce() -> Result<T, String>>) -> Result<T, String> {
+        let first = pactl.map(|p| p());
+        match (first, wpctl) {
+            (Some(Ok(v)), _) => Ok(v),
+            (Some(Err(e)), None) => Err(e),
+            (Some(Err(e)), Some(w)) => w().map_err(|_| e),
+            (None, Some(w)) => w(),
+            (None, None) => Err("No sound server found (pactl or wpctl).".into()),
         }
-        let volume = parse_percent(&pactl(&["get-sink-volume", "@DEFAULT_SINK@"])?).ok_or("unreadable volume")?;
-        let muted = parse_yes(&pactl(&["get-sink-mute", "@DEFAULT_SINK@"])?);
-        let mic_muted = pactl(&["get-source-mute", "@DEFAULT_SOURCE@"]).ok().map(|o| parse_yes(&o));
-        let apps = pactl(&["-f", "json", "list", "sink-inputs"]).ok().map(|j| parse_sink_inputs(&j)).unwrap_or_default();
-        Ok(Mixer { volume, muted, mic_muted, apps: one_per_app(apps.into_iter().map(|(_, a)| a)) })
+    }
+
+    fn with<T>(p: impl FnOnce() -> Result<T, String>, w: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        either(has("pactl").then_some(p), has("wpctl").then_some(w))
+    }
+
+    pub fn mixer() -> Result<Mixer, String> {
+        with(
+            || {
+                let volume = parse_percent(&pactl(&["get-sink-volume", "@DEFAULT_SINK@"])?).ok_or("unreadable volume")?;
+                let muted = parse_yes(&pactl(&["get-sink-mute", "@DEFAULT_SINK@"])?);
+                let mic_muted = pactl(&["get-source-mute", "@DEFAULT_SOURCE@"]).ok().map(|o| parse_yes(&o));
+                let apps = pactl(&["-f", "json", "list", "sink-inputs"]).ok().map(|j| parse_sink_inputs(&j)).unwrap_or_default();
+                Ok(Mixer { volume, muted, mic_muted, apps: one_per_app(apps.into_iter().map(|(_, a)| a)) })
+            },
+            || {
+                let out = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).map_err(|_| "No sound server found (pactl or wpctl).".to_string())?;
+                let (volume, muted) = parse_wpctl(&out).ok_or("unreadable volume")?;
+                let mic = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).ok().and_then(|o| parse_wpctl(&o)).map(|v| v.1);
+                Ok(Mixer { volume, muted, mic_muted: mic, apps: vec![] })
+            },
+        )
     }
     /// The default speaker's name, volume (percent) and mute, for `levels`.
     pub fn speaker() -> Result<(String, i32, bool), String> {
@@ -233,30 +264,24 @@ mod imp {
         Ok((name, (volume * 100.0).round() as i32, muted))
     }
     pub fn set_master(v: f32) -> Result<(), String> {
-        let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u32;
-        if has("pactl") {
-            pactl(&["set-sink-mute", "@DEFAULT_SINK@", "0"])?;
-            pactl(&["set-sink-volume", "@DEFAULT_SINK@", &format!("{pct}%")]).map(|_| ())
-        } else {
-            run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])?;
-            run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{pct}%")]).map(|_| ())
-        }
+        let pct = format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as u32);
+        with(|| louder(&pct, pactl, ["set-sink-volume", "set-sink-mute", "@DEFAULT_SINK@"]), || louder(&pct, |a| run("wpctl", a), ["set-volume", "set-mute", "@DEFAULT_AUDIO_SINK@"]))
+    }
+    /// The new volume first and the sound after it: a muted speaker could be
+    /// at full volume.
+    pub(super) fn louder(pct: &str, tool: impl Fn(&[&str]) -> Result<String, String>, [volume, mute, sink]: [&str; 3]) -> Result<(), String> {
+        tool(&[volume, sink, pct])?;
+        tool(&[mute, sink, "0"]).map(drop)
+    }
+    fn mute(on: bool, pulse: [&str; 2], pipewire: &str) -> Result<(), String> {
+        let v = if on { "1" } else { "0" };
+        with(|| pactl(&[pulse[0], pulse[1], v]).map(drop), || run("wpctl", &["set-mute", pipewire, v]).map(drop))
     }
     pub fn set_master_mute(on: bool) -> Result<(), String> {
-        let v = if on { "1" } else { "0" };
-        if has("pactl") {
-            pactl(&["set-sink-mute", "@DEFAULT_SINK@", v]).map(|_| ())
-        } else {
-            run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", v]).map(|_| ())
-        }
+        mute(on, ["set-sink-mute", "@DEFAULT_SINK@"], "@DEFAULT_AUDIO_SINK@")
     }
     pub fn set_mic_mute(on: bool) -> Result<(), String> {
-        let v = if on { "1" } else { "0" };
-        if has("pactl") {
-            pactl(&["set-source-mute", "@DEFAULT_SOURCE@", v]).map(|_| ())
-        } else {
-            run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", v]).map(|_| ())
-        }
+        mute(on, ["set-source-mute", "@DEFAULT_SOURCE@"], "@DEFAULT_AUDIO_SOURCE@")
     }
     fn inputs_of(pid: u32) -> Result<Vec<u32>, String> {
         let j = pactl(&["-f", "json", "list", "sink-inputs"])?;
@@ -383,6 +408,34 @@ mod tests {
         assert_eq!(a[0].1.pid, 1234);
         assert_eq!(a[0].1.name, "Firefox");
         assert!((a[0].1.volume - 0.5).abs() < 1e-6);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_volume_is_set_before_the_sound_comes_back() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let names = ["set-sink-volume", "set-sink-mute", "S"];
+        let tool = |fail: bool| {
+            let asked = &asked;
+            move |a: &[&str]| {
+                asked.borrow_mut().push(a.join(" "));
+                if fail { Err("no".to_string()) } else { Ok(String::new()) }
+            }
+        };
+        imp::louder("5%", tool(false), names).unwrap();
+        assert_eq!(asked.take(), ["set-sink-volume S 5%", "set-sink-mute S 0"]);
+        assert!(imp::louder("5%", tool(true), names).is_err());
+        assert_eq!(asked.take(), ["set-sink-volume S 5%"], "still muted");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wpctl_steps_in_when_pactl_finds_no_server() {
+        let (yes, no) = (|| Ok(1), || Err::<i32, _>("pactl: refused".to_string()));
+        assert_eq!(imp::either(Some(no), Some(yes)), Ok(1));
+        assert_eq!(imp::either(Some(no), Some(|| Err("wpctl".into()))), Err("pactl: refused".into()));
+        assert_eq!(imp::either(None::<fn() -> Result<i32, String>>, Some(yes)), Ok(1));
+        assert!(imp::either(None::<fn() -> Result<i32, String>>, None::<fn() -> Result<i32, String>>).is_err());
     }
 
     #[test]

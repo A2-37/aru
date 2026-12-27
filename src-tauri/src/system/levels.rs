@@ -314,6 +314,7 @@ pub mod coreaudio {
     /// kAudioObjectSystemObject
     pub const SYSTEM: Id = 1;
     pub const DEFAULT_OUTPUT: Address = Address { selector: code(b"dOut"), scope: code(b"glob"), element: 0 };
+    pub const DEFAULT_INPUT: Address = Address { selector: code(b"dIn "), scope: code(b"glob"), element: 0 };
     pub const DEVICES: Address = Address { selector: code(b"dev#"), scope: code(b"glob"), element: 0 };
     pub const VOLUME: Address = Address { selector: code(b"vmvc"), scope: code(b"outp"), element: 0 };
     pub const MUTE: Address = Address { selector: code(b"mute"), scope: code(b"outp"), element: 0 };
@@ -421,23 +422,28 @@ mod imp {
             let volume = tx.clone();
             spawn("aru-volume-watch", move || follow_volume(volume));
         }
-        if let Some(dir) = screen(Path::new("/sys/class/backlight")) {
-            spawn("aru-brightness-watch", move || {
-                if let Err(e) = follow_brightness(&dir, &tx) {
-                    crate::life::log(&format!("levels: brightness: {e}"));
+        spawn("aru-brightness-watch", move || {
+            again_and_again(|| {
+                // Screens come and go: an external graphics card, a driver
+                // that starts late.
+                let Some(dir) = screen(Path::new("/sys/class/backlight")) else { return true };
+                match follow_brightness(&dir, &tx) {
+                    Ok(()) => return false,
+                    Err(e) => crate::life::log(&format!("levels: brightness: {e}")),
                 }
-            });
-        }
+                true
+            })
+        });
     }
 
-    /// `pactl subscribe` ends when the sound server does (an update, a
-    /// restart), so it is started again, less and less often.
-    fn follow_volume(tx: Sender<Reading>) {
+    /// Start something again each time it ends, less and less often while it
+    /// ends at once, until it says that's enough.
+    fn again_and_again(mut work: impl FnMut() -> bool) {
         let mut wait = Duration::from_secs(5);
         loop {
             let began = std::time::Instant::now();
-            if let Err(e) = volume_events(&tx) {
-                crate::life::log(&format!("levels: volume: {e}"));
+            if !work() {
+                return;
             }
             if began.elapsed() > Duration::from_secs(60) {
                 wait = Duration::from_secs(5);
@@ -445,6 +451,17 @@ mod imp {
             std::thread::sleep(wait);
             wait = (wait * 2).min(Duration::from_secs(600));
         }
+    }
+
+    /// `pactl subscribe` ends when the sound server does (an update, a
+    /// restart), so it is started again, less and less often.
+    fn follow_volume(tx: Sender<Reading>) {
+        again_and_again(|| {
+            if let Err(e) = volume_events(&tx) {
+                crate::life::log(&format!("levels: volume: {e}"));
+            }
+            true
+        });
     }
 
     fn volume_events(tx: &Sender<Reading>) -> Result<(), String> {
@@ -504,9 +521,31 @@ mod imp {
     }
 
     pub fn brightness(dir: &Path) -> Option<i32> {
+        level_of(dir, "brightness")
+    }
+
+    fn level_of(dir: &Path, file: &str) -> Option<i32> {
         let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok()?.trim().parse::<f64>().ok();
-        let (now, max) = (read("brightness")?, read("max_brightness")?);
+        let (now, max) = (read(file)?, read("max_brightness")?);
         (max > 0.0).then(|| (now / max * 100.0).round() as i32)
+    }
+
+    /// What to show after a change. A key or a slider asks for a level, and
+    /// that is it (some screens then report a slightly different one). Where
+    /// the hardware changed it by itself, only the screen's own report knows.
+    #[derive(Default)]
+    pub struct Seen {
+        asked: Option<i32>,
+        real: Option<i32>,
+    }
+
+    impl Seen {
+        pub fn look(&mut self, dir: &Path) -> Option<i32> {
+            let (asked, real) = (brightness(dir), level_of(dir, "actual_brightness"));
+            let by_itself = self.asked.is_some() && asked == self.asked && real != self.real;
+            (self.asked, self.real) = (asked, real);
+            if by_itself { real.or(asked) } else { asked.or(real) }
+        }
     }
 
     /// The kernel wakes readers of `actual_brightness` whenever it changes,
@@ -515,12 +554,13 @@ mod imp {
         let mut file = std::fs::File::open(dir.join("actual_brightness"))?;
         let mut text = String::new();
         let mut first = true;
+        let mut seen = Seen::default();
         loop {
             // Reading it to the end is what arms the next wake-up.
             text.clear();
             file.seek(SeekFrom::Start(0))?;
             file.read_to_string(&mut text)?;
-            if let Some(v) = brightness(dir) {
+            if let Some(v) = seen.look(dir) {
                 let r = if std::mem::take(&mut first) { Reading::BrightnessIs(v) } else { Reading::Brightness(v) };
                 if tx.send(r).is_err() {
                     return Ok(());
@@ -614,6 +654,15 @@ mod tests {
         assert_eq!(imp::brightness(&picked), Some(70));
         assert_eq!(imp::brightness(&class.join("amdgpu_bl1")), Some(50));
         assert_eq!(imp::screen(&class.join("nothing")), None);
+        let mut seen = imp::Seen::default();
+        let put = |f: &str, v: &str| std::fs::write(picked.join(f), v).unwrap();
+        put("actual_brightness", "7");
+        assert_eq!(seen.look(&picked), Some(70));
+        put("actual_brightness", "3");
+        assert_eq!(seen.look(&picked), Some(30), "the hardware dimmed it by itself");
+        put("brightness", "9");
+        put("actual_brightness", "8");
+        assert_eq!(seen.look(&picked), Some(90), "a key asked for it");
         let _ = std::fs::remove_dir_all(&class);
     }
 
