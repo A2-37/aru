@@ -1,4 +1,5 @@
 /** Helpers for the user's own calendar events (My events). */
+import { addDays } from "./format";
 import { MY_EVENTS, type CalEvent } from "./api";
 
 /** The database id of one of the user's own events, from its CalEvent id. */
@@ -34,6 +35,13 @@ export function skippedTime(secs: number, t: string): boolean {
   const [hh, mm] = t.split(":").map(Number);
   const d = new Date(secs * 1000);
   return d.getHours() !== hh % 24 || d.getMinutes() !== mm;
+}
+
+/** The last day the editor starts with. An all-day event's end is the midnight
+ *  after it. Any other event counts as on the day it starts, so turning on
+ *  "All day" for one from 11 PM to midnight doesn't make it two days. */
+export function lastDayOf(e: { start: number; end: number; all_day: boolean }): string {
+  return toInputs(e.all_day ? addDays(e.end * 1000, -1) / 1000 : e.start).date;
 }
 
 const dayMs = (v: string) => (/^\d{4}-\d\d-\d\d$/.test(v) ? Date.parse(v) : NaN);

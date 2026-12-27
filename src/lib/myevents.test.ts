@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayPlus, daysAfter, editorTimes, fromInputs, myEventId, toInputs } from "./myevents";
+import { dayPlus, daysAfter, editorTimes, fromInputs, lastDayOf, myEventId, toInputs } from "./myevents";
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => Math.floor(new Date(y, m - 1, d, h, min).getTime() / 1000);
 
@@ -70,6 +70,12 @@ describe("moving an all-day event", () => {
     expect(daysAfter("2026-12-30", "2027-01-01")).toBe(2);
     expect(dayPlus("2028-02-28", 2)).toBe("2028-03-01");
     expect(dayPlus("1998-12-27", 0)).toBe("1998-12-27");
+  });
+  it("starts from the day the event starts on, also late in the evening", () => {
+    const at = (d: number, h: number) => new Date(2026, 11, d, h).getTime() / 1000;
+    expect(lastDayOf({ start: at(27, 23), end: at(28, 0), all_day: false })).toBe("2026-12-27");
+    expect(lastDayOf({ start: at(27, 0), end: at(28, 0), all_day: true })).toBe("2026-12-27");
+    expect(lastDayOf({ start: at(27, 0), end: at(30, 0), all_day: true })).toBe("2026-12-29");
   });
   it("copes with a last day before the first, half-typed dates and silly years", () => {
     expect(daysAfter("2026-12-27", "2026-12-01")).toBe(0);

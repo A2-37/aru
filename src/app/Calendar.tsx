@@ -8,7 +8,7 @@ import { dateText } from "../lib/intl";
 import { useAsync, useCached, useEvent, useJsonSetting, useNow } from "../lib/hooks";
 import { calendarShortcut } from "../lib/calendar-shortcuts";
 import { eventDescriptionText, isWebUrl, meetingUrl } from "../lib/links";
-import { dayPlus, daysAfter, editorTimes, fromInputs, myEventId, skippedTime, toInputs } from "../lib/myevents";
+import { dayPlus, daysAfter, editorTimes, fromInputs, lastDayOf, myEventId, skippedTime, toInputs } from "../lib/myevents";
 import { eventLength, eventWhen, lengthText } from "../lib/event-times";
 import { CopyLink, Linked } from "../ui/links";
 import { Notice, Spinner, Switch } from "../ui/controls";
@@ -417,8 +417,7 @@ function pickSaveTo(googles: Account[]): string {
 function EventEditor({ initial, onClose, onSaved }: { initial: MyEvent; onClose: () => void; onSaved: (to: string) => void }) {
   const s = toInputs(initial.start);
   const e = toInputs(initial.end);
-  // An all-day event's end is the midnight after its last day.
-  const lastDay = toInputs(initial.all_day ? addDays(initial.end * 1000, -1) / 1000 : initial.end).date;
+  const lastDay = lastDayOf(initial);
   const [title, setTitle] = useState(initial.title);
   const [date, setDate] = useState(s.date);
   const [endDate, setEndDate] = useState(lastDay);
