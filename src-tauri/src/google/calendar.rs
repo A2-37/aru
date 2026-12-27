@@ -245,7 +245,7 @@ pub struct NewEvent {
     pub location: String,
     #[serde(default)]
     pub notes: String,
-    /// "", "daily", "weekdays", "weekly" or "monthly", as for My events.
+    /// "", "daily", "weekdays", "weekly", "monthly" or "yearly", as for My events.
     #[serde(default)]
     pub repeat: String,
 }
@@ -256,12 +256,16 @@ struct CalendarInfo {
     time_zone: Option<String>,
 }
 
-fn rrule(repeat: &str) -> Option<&'static str> {
+fn rrule(repeat: &str, start: i64) -> Option<&'static str> {
     Some(match repeat {
         "daily" => "RRULE:FREQ=DAILY",
         "weekdays" => "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
         "weekly" => "RRULE:FREQ=WEEKLY",
         "monthly" => "RRULE:FREQ=MONTHLY",
+        // Plain yearly would skip three years in four; as in My events, a
+        // birthday on 29 Feb is on the last day of February.
+        "yearly" if local_date(start).ends_with("-02-29") => "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1",
+        "yearly" => "RRULE:FREQ=YEARLY",
         _ => return None,
     })
 }
@@ -302,7 +306,7 @@ pub fn event_body(ev: &NewEvent, tz: Option<&str>) -> serde_json::Value {
     if !description.is_empty() {
         body["description"] = description.into();
     }
-    if let Some(r) = rrule(&ev.repeat) {
+    if let Some(r) = rrule(&ev.repeat, ev.start) {
         body["recurrence"] = serde_json::json!([r]);
     }
     body
@@ -316,7 +320,7 @@ pub async fn create(state: &AppState, email: &str, ev: &NewEvent) -> Result<(), 
     if ev.end <= ev.start {
         return Err("The event has to end after it starts.".into());
     }
-    let tz = if rrule(&ev.repeat).is_some() && !ev.all_day {
+    let tz = if rrule(&ev.repeat, ev.start).is_some() && !ev.all_day {
         get_json::<CalendarInfo>(state, email, &format!("{BASE}/calendars/primary")).await.ok().and_then(|c| c.time_zone)
     } else {
         None
@@ -395,6 +399,10 @@ mod tests {
         assert_eq!(b["recurrence"][0], "RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
         assert_eq!(b["description"], "Bring notes\n\nhttps://meet.google.com/abc-defg-hij");
         assert!(b.get("location").is_none());
+        let on = |y, m, d| chrono::TimeZone::with_ymd_and_hms(&chrono::Local, y, m, d, 0, 0, 0).unwrap().timestamp();
+        assert_eq!(rrule("yearly", on(2026, 12, 27)), Some("RRULE:FREQ=YEARLY"));
+        assert_eq!(rrule("yearly", on(2028, 2, 28)), Some("RRULE:FREQ=YEARLY"));
+        assert_eq!(rrule("yearly", on(2028, 2, 29)), Some("RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1"));
         let day = NewEvent { all_day: true, repeat: "".into(), ..ev };
         let b = event_body(&day, None);
         assert!(b["start"]["date"].is_string());

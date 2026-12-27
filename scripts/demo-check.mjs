@@ -893,6 +893,43 @@ await scenario("T00-timer-controls", "w=notch", async (page) => {
   return "";
 });
 
+// T02 (issue #106): your own Pomodoro lengths, from typing to the break.
+await scenario("T02-pomodoro-lengths", "w=notch", async (page) => {
+  await openBoard(page, "Timers");
+  const body = page.locator(".board-body");
+  // The demo starts with a Pomodoro running.
+  await body.getByRole("button", { name: "Stop Deep work" }).click();
+  const start = body.getByRole("button", { name: "Start focus" });
+  const focus = body.getByLabel("Focus minutes");
+  const rest = body.getByLabel("Break minutes");
+  if ((await focus.inputValue()) !== "25" || (await rest.inputValue()) !== "5") return "the usual 25 and 5 aren't there to begin with";
+  for (const bad of ["0", "181", "2.5"]) {
+    await focus.fill(bad);
+    if (await start.isEnabled()) return `offers to start with "${bad}" minutes`;
+  }
+  await focus.press("Tab");
+  if ((await focus.inputValue()) !== "25") return "leaving a wrong length doesn't go back to the saved one";
+  // As a person does it: click the number and type another.
+  for (const [field, text] of [[focus, "50"], [rest, "10"]]) {
+    await field.click();
+    await page.keyboard.type(text);
+    if ((await field.inputValue()) !== text) return `typing ${text} gives ${await field.inputValue()}`;
+  }
+  await page.screenshot({ path: `${OUT}/pomodoro-lengths.png` });
+  await start.click();
+  await body.getByText("Focus · 0 cycles done").waitFor();
+  const t = () => page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke("timers_list")).find((x) => x.kind === "focus" || x.kind === "break"));
+  const running = await t();
+  if (running.duration_ms !== 50 * 60000) return `focus lasts ${running.duration_ms / 60000} min, not 50`;
+  await page.evaluate((id) => window.__aruFinishTimer(id), running.id);
+  await body.getByText("Break · 1 cycle done").waitFor();
+  const broke = (await t()).duration_ms;
+  if (broke !== 10 * 60000) return `the break lasts ${broke / 60000} min, not 10`;
+  await body.getByRole("button", { name: /^Stop Focus/ }).click();
+  await start.waitFor();
+  return (await focus.inputValue()) === "50" && (await rest.inputValue()) === "10" ? "" : "the lengths weren't kept for next time";
+});
+
 // W04 (issue #4): all 12 hours fit the Weather board, in °C and °F, and a
 // burst of wheel input doesn't move the board.
 for (const unit of ["C", "F"]) {
@@ -1721,6 +1758,23 @@ await scenario("E01-event-draft", "", async (page) => {
   if ((await page.getByLabel("Title", { exact: true }).inputValue()) !== "Dentist") return "clicking outside lost the event";
   await page.getByRole("button", { name: "Cancel" }).click();
   return (await page.getByRole("dialog").count()) ? "Cancel didn't close it" : "";
+});
+
+// E02 (issue #100): a birthday is saved as repeating every year.
+await scenario("E02-yearly-event", "", async (page) => {
+  await section(page, "Calendar");
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("Title", { exact: true }).fill("Sam's birthday");
+  await page.getByRole("switch", { name: "All day" }).click();
+  // Back to the year of birth: still one day long.
+  for (const typed of ["31998-12-27", "0001-12-27", "1998-12-27"]) await page.getByLabel("First day").fill(typed);
+  if ((await page.getByLabel("Last day").inputValue()) !== "1998-12-27") return "moving the first day left the last day behind";
+  await page.getByLabel("Repeat", { exact: true }).selectOption({ label: "Every year" });
+  await page.screenshot({ path: `${OUT}/event-yearly.png` });
+  await page.getByRole("dialog").getByRole("button", { name: /^(Save|Add)/ }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  const saved = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("my_event_get", { id: 1 }));
+  return saved?.repeat === "yearly" ? "" : `saved to repeat "${saved?.repeat}"`;
 });
 
 // B01: the command bar. Something to pick before typing, and no wild guesses

@@ -68,6 +68,7 @@ that fixes it removes the gap marker in `scripts/demo-check.mjs`.
 | W02 | Two devices run low while a meeting alert is up | The meeting stays, then each device is told in turn | Demo `W02-devices-wait-their-turn`, `ticker.test.ts` | Automated |
 | T00 | Start, pause, resume, stop a timer | Each control changes only that timer | Demo `T00-timer-controls` | Passes |
 | T01 | Long timer text and a second ticker item | Second item appears within the cycle | Timers thread (`ticker.test.ts`) | Not automated yet |
+| T02 | Pick the Pomodoro's focus and break minutes | Both are used and kept; wrong lengths can't start | Demo `T02-pomodoro-lengths`, `timers.rs` | Passes |
 | T02 | Sleep, wake, restart and overdue timer | One outcome, no replay storm | Native, needs a real machine | Untested |
 | C01 | New York spring and autumn weeks | Seven local dates, correct exclusive end | Vitest in `src/lib/dates.test.ts` (`TZ=America/New_York`) | Automated |
 | C02 | Visible calendar fails, local event stays | Coverage warning without losing the local event | Calendar thread | Not automated yet |

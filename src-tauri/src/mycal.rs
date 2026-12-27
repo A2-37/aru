@@ -31,8 +31,8 @@ CREATE INDEX IF NOT EXISTS idx_my_events_start ON my_events(start);
 "#;
 
 /// One saved event as the editor sees it. `start`/`end` are unix seconds of
-/// the first occurrence; `repeat` is "", "daily", "weekdays", "weekly" or
-/// "monthly".
+/// the first occurrence; `repeat` is "", "daily", "weekdays", "weekly",
+/// "monthly" or "yearly".
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MyEvent {
     #[serde(default)]
@@ -54,7 +54,7 @@ pub struct MyEvent {
     pub repeat: String,
 }
 
-const REPEATS: [&str; 5] = ["", "daily", "weekdays", "weekly", "monthly"];
+const REPEATS: [&str; 6] = ["", "daily", "weekdays", "weekly", "monthly", "yearly"];
 
 /// Tidy and check an event before it's saved.
 pub fn clean(mut e: MyEvent) -> Result<MyEvent, String> {
@@ -176,6 +176,7 @@ fn occurrences<Z: TimeZone>(zone: &Z, e: &MyEvent, from: i64, to: i64) -> Vec<(i
         "daily" | "weekdays" => gone - 2,
         "weekly" => gone / 7 - 1,
         "monthly" => (reach.year() - first.year()) as i64 * 12 + reach.month() as i64 - first.month() as i64 - 1,
+        "yearly" => (reach.year() - first.year()) as i64 - 1,
         _ => return vec![],
     }
     .max(0);
@@ -185,6 +186,8 @@ fn occurrences<Z: TimeZone>(zone: &Z, e: &MyEvent, from: i64, to: i64) -> Vec<(i
         let n = match e.repeat.as_str() {
             "weekly" => first.checked_add_signed(Duration::weeks(i)),
             "monthly" => first.checked_add_months(chrono::Months::new(i as u32)),
+            // A birthday on 29 Feb is on the 28th in other years, not skipped.
+            "yearly" => first.checked_add_months(chrono::Months::new(i as u32 * 12)),
             _ => first.checked_add_signed(Duration::days(i)),
         };
         let Some(n) = n else { break };
@@ -322,6 +325,28 @@ mod tests {
         m.repeat = "monthly".into();
         let n = occurrences(&Local, &m, d31, d31 + 100 * 86_400);
         assert_eq!(n.len(), 2); // Jan 31, Mar 31 (Feb and Apr have no 31st)
+    }
+
+    #[test]
+    fn yearly_birthdays() {
+        use chrono_tz::Asia::Kolkata as Z;
+        let day = |y, m, d| moment(&Z, chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(0, 0, 0).unwrap());
+        let born = |start, end| clean(MyEvent { all_day: true, repeat: "yearly".into(), ..ev("Birthday", start, end) }).unwrap();
+        // Saved with the year of birth, before 1970: once a year, on the day.
+        let e = born(day(1962, 12, 27), day(1962, 12, 28));
+        assert_eq!(occurrences(&Z, &e, day(2026, 1, 1), day(2028, 1, 1)), vec![(day(2026, 12, 27), day(2026, 12, 28)), (day(2027, 12, 27), day(2027, 12, 28))]);
+        assert!(occurrences(&Z, &e, day(2026, 12, 28), day(2027, 12, 27)).is_empty());
+        assert!(occurrences(&Z, &e, day(1950, 1, 1), day(1962, 12, 27)).is_empty());
+        // 29 Feb: the 28th in years without one, and back on the 29th after.
+        let e = born(day(2024, 2, 29), day(2024, 3, 1));
+        let got = occurrences(&Z, &e, day(2024, 1, 1), day(2029, 1, 1));
+        let want = [(2024, 29), (2025, 28), (2026, 28), (2027, 28), (2028, 29)];
+        assert_eq!(got.iter().map(|o| o.0).collect::<Vec<_>>(), want.map(|(y, d)| day(y, 2, d)));
+        // Each is one whole day.
+        assert!(got.iter().all(|o| o.1 - o.0 == 86_400));
+        // Several days over New Year still show on the last one.
+        let e = born(day(2020, 12, 30), day(2021, 1, 3));
+        assert_eq!(occurrences(&Z, &e, day(2027, 1, 2), day(2027, 1, 3)), vec![(day(2026, 12, 30), day(2027, 1, 3))]);
     }
 
     #[test]
