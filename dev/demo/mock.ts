@@ -344,7 +344,8 @@ const responses: Record<string, (a: any) => unknown> = {
   google_client_find: () => !!(window as any).__aruKeyDownloaded,
   google_apis_off: () => ((window as any).__aruApisOff ? "https://console.cloud.google.com/flows/enableapi" : null),
   google_client_save: () => null,
-  account_add: (a) => { if ((window as any).__aruBlocked) throw "Sign-in didn't finish."; return a.hint ?? "you@gmail.com"; },
+  account_add_cancel: () => null,
+  account_add: (a) => { if ((window as any).__aruClosedGoogle) { (window as any).__aruPages = ((window as any).__aruPages ?? 0) + 1; return new Promise((done) => { (window as any).__aruAllow = () => done(a.hint ?? "you@gmail.com"); }); } if ((window as any).__aruBlocked) throw "Sign-in didn't finish."; return a.hint ?? "you@gmail.com"; },
   mail_guess: (a) => {
     const d = String(a.email).split("@")[1]?.toLowerCase() ?? "";
     const ms = /^(outlook|hotmail|live|msn)\./.test(d);

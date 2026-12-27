@@ -148,11 +148,29 @@ def main():
         app.main_window("Settings", quiet=True)
         app.click("Sign in with Google", "main")
         page("Google's setup", SETUP, 3)
+        # Google's page closed: Cancel brings the button back, and it works.
+        app.click("Cancel", "main")
+        on_screen("main", "Sign in with Google")
+        app.click("Sign in with Google", "main")
+        page("Google's setup", SETUP, 4)
         time.sleep(4)
-        if len(opened()) != 4:
+        if len(opened()) != 5:
             app.fail("the first account's key was taken for the second one")
         download(B)
-        allow(page("the sign-in", SIGN_IN, 4), B, "alex@example.com")
+        # The sign-in page closed too: open it again, or cancel and start over.
+        page("the sign-in", SIGN_IN, 5)
+        app.click("Open the page again", "main")
+        closed = page("the sign-in again", SIGN_IN, 6)
+        app.click("Cancel", "main")
+        time.sleep(1)
+        try:
+            allow(closed, B, "alex@example.com")
+            app.fail("Aru still waited after Cancel")
+        except OSError:
+            pass
+        app.shot("google-cancelled")
+        app.click("Sign in with Google", "main")
+        allow(page("the sign-in after Cancel", SIGN_IN, 7), B, "alex@example.com")
         on_screen("main", "alex@example.com")
         app.until(10, "the form closing", lambda: not app.find("main", lambda t: "Waiting for the download" in t[1]))
         time.sleep(1)

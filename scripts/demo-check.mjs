@@ -1223,6 +1223,34 @@ await scenario("G01-google-in-settings", "", async (page) => {
   return (await page.getByText("Waiting for the download").count()) ? "asked for a new key although one is saved" : "";
 });
 
+// G02: Google's page closed before signing in. Aru can't see that, so there's
+// always a way on: Open the page again, Cancel, and the button by itself once
+// you're back in the window. A page finished late still counts.
+await scenario("G02-google-page-closed", "", async (page) => {
+  await page.evaluate(() => { window.__aruClosedGoogle = true; window.__aruEmit("navigate", "settings"); });
+  const button = page.getByRole("button", { name: "Sign in with Google", exact: true });
+  const again = page.getByRole("button", { name: "Open the page again" });
+  const pages = () => page.evaluate(() => window.__aruPages ?? 0);
+  await button.click();
+  await again.waitFor({ timeout: 3000 });
+  await page.screenshot({ path: `${OUT}/google-waiting-back.png` });
+  await again.click();
+  if ((await pages()) !== 2) return `Open the page again: ${await pages()} pages, not 2`;
+  await page.locator(".gbtn + .btn + .btn", { hasText: "Cancel" }).click();
+  await button.click();
+  await again.waitFor({ timeout: 3000 });
+  await page.evaluate(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); });
+  await page.clock.runFor(2500);
+  await page.getByText("Not signed in yet.").waitFor({ timeout: 3000 });
+  await page.screenshot({ path: `${OUT}/google-came-back.png` });
+  await page.evaluate(() => { window.__aruFirst = window.__aruAllow; });
+  await button.click();
+  if ((await pages()) !== 4) return `the button again: ${await pages()} pages, not 4`;
+  await page.evaluate(() => window.__aruFirst());
+  await again.waitFor({ state: "detached", timeout: 3000 });
+  return "";
+});
+
 // U01: Aru's own tooltips. Shown after a short rest, on screen, never in the
 // way of a click, and the title is back once the pointer leaves.
 await scenario("U01-tooltips", "", async (page) => {

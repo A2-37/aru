@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowDownLeft, ArrowUpRight, Video } from "../../ui/icons";
 import { useEffect, useState } from "react";
-import { api, errText, MY_EVENTS, type Account, type CalEvent, type CalStatus } from "../../lib/api";
+import { api, MY_EVENTS, type Account, type CalEvent, type CalStatus } from "../../lib/api";
 import { addDays, dayMonth, hoursMinutes, money, moneyShort, relative, startOfDay, time, weekdayLong } from "../../lib/format";
 import { useAsync, useEvent, useNow } from "../../lib/hooks";
 import { GoogleG } from "../../ui/GoogleG";
@@ -10,7 +10,8 @@ import { CopyLink, Linked } from "../../ui/links";
 import { meetingUrl } from "../../lib/links";
 import { useNotch } from "../data";
 import { LATEST_MAX } from "../latestmail";
-import { friendlyGoogleSignInError, friendlySyncError, apisOff, missingPermission, needsSignIn } from "../../lib/syncerror";
+import { useSignInAgain } from "../../lib/signin";
+import { friendlySyncError, apisOff, missingPermission, needsSignIn } from "../../lib/syncerror";
 import { THIS_COMPUTER } from "../../lib/platform";
 import { mailCopy } from "../../lib/mailsummary";
 
@@ -120,8 +121,15 @@ export function rowAction(a: Pick<Account, "kind" | "needs_auth">, error: string
  *  clicked (Google sign-in, or Settings for an app password) instead of
  *  opening an inbox that has nothing new to show. */
 function AccountRow({ account: a, error, primary }: { account: Account; error?: string | null; primary?: number }) {
-  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
+  const [state, setState] = useState<"idle" | "done" | "error">("idle");
   const [why, setWhy] = useState<string>();
+  const signIn = useSignInAgain(
+    () => setState("done"),
+    (e) => {
+      setWhy(e ?? undefined);
+      setState(e ? "error" : "idle");
+    },
+  );
   // A later failure is a new problem: don't keep showing the earlier "Signed in".
   useEffect(() => {
     setState((current) => (current === "done" || current === "error" ? "idle" : current));
@@ -130,7 +138,7 @@ function AccountRow({ account: a, error, primary }: { account: Account; error?: 
   const action = rowAction(a, error);
   const reason = error ? friendlySyncError(error) : a.needs_auth ? SIGNED_OUT : undefined;
   const label =
-    state === "busy" ? "Finish in your browser…"
+    signIn.waiting ? "Open Google again"
     : state === "done" ? "Signed in"
     : state === "error" ? "Try again"
     : action === "enable" ? "Turn on Gmail"
@@ -142,19 +150,11 @@ function AccountRow({ account: a, error, primary }: { account: Account; error?: 
     if (action === "inbox") return void api.openMain(`inbox:${a.email}`);
     if (action === "enable") return void api.googleApisOff(a.email).then((url) => (url ? openUrl(url) : undefined)).catch(() => undefined);
     if (action === "settings") return void api.openMain("settings");
-    if (state === "busy") return;
-    setState("busy");
-    api
-      .accountAdd(a.email)
-      .then(() => setState("done"))
-      .catch((e) => {
-        setWhy(friendlyGoogleSignInError(errText(e)));
-        setState("error");
-      });
+    signIn.start(a.email);
   };
   return (
     <li>
-      <button className="mailp-acct" onClick={onClick} title={state === "error" ? why : reason ? `${a.email}\n${reason}` : a.email} disabled={state === "busy"}>
+      <button className="mailp-acct" onClick={onClick} title={state === "error" ? why : reason ? `${a.email}\n${reason}` : a.email}>
         <span className="acct-dot" style={{ background: a.color }} aria-hidden />
         <span className="grow truncate">{a.email}</span>
         {label ? (
@@ -203,8 +203,15 @@ function CalAttention({ status }: { status: CalStatus | null }) {
 
 /** One click back in: opens Google's page, you press Allow, done. */
 function Reconnect({ account, detail }: { account: string; detail?: string }) {
-  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
+  const [state, setState] = useState<"idle" | "done" | "error">("idle");
   const [why, setWhy] = useState<string>();
+  const signIn = useSignInAgain(
+    () => setState("done"),
+    (e) => {
+      setWhy(e ?? undefined);
+      setState(e ? "error" : "idle");
+    },
+  );
   // The calendar reported a new failure after the last sign-in: offer the fix again.
   useEffect(() => {
     setState((current) => (current === "done" || current === "error" ? "idle" : current));
@@ -214,20 +221,12 @@ function Reconnect({ account, detail }: { account: string; detail?: string }) {
   return (
     <button
       className="btn sm primary"
-      disabled={state === "busy"}
       title={state === "error" ? why : undefined}
       onClick={() => {
-        setState("busy");
-        api
-          .accountAdd(account)
-          .then(() => setState("done"))
-          .catch((e) => {
-            setWhy(friendlyGoogleSignInError(errText(e)));
-            setState("error");
-          });
+        signIn.start(account);
       }}
     >
-      {state === "busy" ? "Finish in your browser…" : state === "error" ? "Try again" : "Sign in again"}
+      {signIn.waiting ? "Open Google again" : state === "error" ? "Try again" : "Sign in again"}
     </button>
   );
 }

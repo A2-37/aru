@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -255,12 +256,25 @@ fn reply(stream: &mut std::net::TcpStream, ok: bool) {
 }
 
 /// Blocks (call from a blocking task) until Google redirects back or 5 min pass.
-fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, String> {
+/// Goes up with every Cancel, which ends the sign-ins still waiting.
+static CANCELS: AtomicU64 = AtomicU64::new(0);
+
+/// Stop waiting for Google's page: the person pressed Cancel.
+pub fn cancel_sign_ins() {
+    CANCELS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// `before`: how many cancels there were when this sign-in began.
+fn wait_for_code(listener: TcpListener, expected_state: &str, before: u64) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         if Instant::now() > deadline {
             return Err("Sign-in timed out after 5 minutes.".into());
+        }
+        if CANCELS.load(Ordering::Relaxed) != before {
+            // The screens know this one by its words: src/lib/signin.ts.
+            return Err("Sign-in cancelled.".into());
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -315,6 +329,7 @@ pub async fn add_account(
     hint: Option<String>,
     fresh: bool,
 ) -> Result<String, String> {
+    let cancels = CANCELS.load(Ordering::Relaxed);
     let (client, from) = client_for(state, hint.as_deref(), fresh).ok_or(NO_KEY)?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -323,7 +338,7 @@ pub async fn add_account(
     let csrf = rand_b64url(16);
     open(&auth_url(&client.id, &redirect, &csrf, &pkce_challenge(&verifier), hint.as_deref()))?;
 
-    let code = tokio::task::spawn_blocking(move || wait_for_code(listener, &csrf))
+    let code = tokio::task::spawn_blocking(move || wait_for_code(listener, &csrf, cancels))
         .await
         .map_err(|e| e.to_string())??;
 
@@ -540,6 +555,17 @@ mod tests {
             pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_for_google() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let before = CANCELS.load(Ordering::Relaxed);
+        let waiting = std::thread::spawn(move || wait_for_code(listener, "st", before));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiting.is_finished());
+        cancel_sign_ins();
+        assert_eq!(waiting.join().unwrap(), Err("Sign-in cancelled.".into()));
     }
 
     #[test]

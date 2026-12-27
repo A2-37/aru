@@ -4,6 +4,7 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Closed Google's page by mistake? Aru no longer gets stuck.** While it waits you get **Open the page again** and **Cancel**, and when you come back without signing in, the **Sign in with Google** button is back by itself. "Sign in again" on the notch, in Settings, Mail and Calendar can also be pressed again at any time.
 - **Allow or Deny Antigravity from the notch.** Turn on **Approve Antigravity from the notch** in Settings, or press Connect Antigravity in Agents. Commands, connected tools and file changes it would ask about show up on the notch, and your own rules in Antigravity still count. Tried with Antigravity's terminal version.
 
 ## [0.3.40](docs/releases/v0.3.40.md)

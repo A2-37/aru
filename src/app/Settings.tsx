@@ -26,7 +26,8 @@ import { FONT_KEY, FONTS, ICON_STYLES, ICONS_KEY } from "../ui/look";
 import { ShapeIcon, type Shapes } from "../ui/styled-icon";
 import { Notice, Range, Seg, Spinner, Switch } from "../ui/controls";
 import { CollectControl } from "../ui/collect";
-import { apisOff, friendlyGoogleSignInError } from "../lib/syncerror";
+import { useSignInAgain } from "../lib/signin";
+import { apisOff } from "../lib/syncerror";
 import { SHARE_HIDE_KEY } from "../lib/share";
 import { REPO_URL } from "../lib/star";
 import { IS_LINUX, IS_MAC, SECRET_STORE, THIS_COMPUTER } from "../lib/platform";
@@ -650,23 +651,11 @@ function AccountsSection() {
   // Only for "Turn on Gmail" below: a failed check just leaves the button out.
   const unread = useAsync(() => api.mailUnread(), []);
   useEvent<Unread[]>("mail:unread", (u) => unread.set(u));
-  const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [adding, setAdding] = useState<boolean | "google">(false);
   const [editing, setEditing] = useState(false);
 
-  const signInAgain = async (hint: string) => {
-    setBusy(hint);
-    setErr(null);
-    try {
-      await api.accountAdd(hint);
-      await accounts.reload();
-    } catch (e) {
-      setErr(friendlyGoogleSignInError(errText(e)));
-    } finally {
-      setBusy(null);
-    }
-  };
+  const signIn = useSignInAgain(() => void accounts.reload(), setErr);
   const list = accounts.data ?? [];
   // Same choice the sync makes: the chosen account if it still exists, else the default one.
   const moneyAcct = list.find((a) => a.email === s["money.account"])?.email ?? list.find((a) => a.calendar_default)?.email ?? list[0]?.email;
@@ -701,8 +690,8 @@ function AccountsSection() {
             </div>
           </div>
           {a.needs_auth && (
-            <button className="btn primary sm" onClick={() => void signInAgain(a.email)} disabled={!!busy}>
-              {busy === a.email ? <Spinner size={14} /> : <RefreshCw />} Sign in again
+            <button className="btn primary sm" onClick={() => signIn.start(a.email)}>
+              {signIn.waiting === a.email ? <Spinner size={14} /> : <RefreshCw />} {signIn.waiting === a.email ? "Open Google again" : "Sign in again"}
             </button>
           )}
           {a.kind === "google" && !a.needs_auth && apisOff(unread.data?.find((u) => u.account === a.email)?.error) && (
