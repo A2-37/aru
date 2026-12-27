@@ -5,6 +5,7 @@ import { CHIME_KEY, CHIME_VOLUME_KEY, CHIMES, chimeOf, playChime, volumeOf, type
 import { clock } from "../../lib/format";
 import { useAsync, useNow, useSettings } from "../../lib/hooks";
 import { createStore } from "../../lib/store";
+import { minutesOf, POMODORO } from "../../lib/pomodoro";
 import { Notice, Seg, Switch } from "../../ui/controls";
 import { Led } from "../../ui/Led";
 import { useNotch } from "../data";
@@ -53,13 +54,7 @@ export function TimersPanel() {
             <TimerButtons t={pomo} run={run} />
           </>
         ) : (
-          <>
-            <Led text="25:00" dot={5} color="var(--ink-3)" fit />
-            <p className="faint">25 min focus, 5 min break, on repeat.</p>
-            <button className="btn primary sm" onClick={() => void run(api.timerStart("Focus", "focus", 25 * 60))}>
-              <Play /> Start focus
-            </button>
-          </>
+          <PomodoroStart run={run} />
         )}
       </section>
 
@@ -101,6 +96,58 @@ export function TimersPanel() {
       <Hydration />
       {err && <Notice>{err}</Notice>}
     </div>
+  );
+}
+
+/** Before it starts: how long to focus and to rest, then Start. Each length
+ *  is saved as soon as it's a number Aru can use, and kept for next time. */
+function PomodoroStart({ run }: { run: (p: Promise<unknown>) => void }) {
+  const { s, set } = useSettings();
+  // What's being typed, while a box has the keyboard. Left empty, the saved length stays.
+  const [typing, setTyping] = useState<{ focus?: string; break?: string }>({});
+  const focus = minutesOf("focus", s[POMODORO.focus.key]) ?? POMODORO.focus.usual;
+  const rest = minutesOf("break", s[POMODORO.break.key]) ?? POMODORO.break.usual;
+  const wrong = (k: "focus" | "break") => !!typing[k]?.trim() && minutesOf(k, typing[k]) == null;
+  const field = (k: "focus" | "break", saved: number) => (
+    <input
+      className="field tp-min num"
+      inputMode="numeric"
+      maxLength={3}
+      value={typing[k] ?? String(saved)}
+      onChange={(e) => {
+        const v = e.target.value;
+        setTyping((t) => ({ ...t, [k]: v }));
+        const m = minutesOf(k, v);
+        if (m != null) run(set(POMODORO[k].key, String(m)));
+      }}
+      // Emptied to type in, with the saved length behind: selecting it instead
+      // doesn't last on Linux, where the click then brings the keyboard here.
+      placeholder={String(saved)}
+      onFocus={() => setTyping((t) => ({ ...t, [k]: t[k] ?? "" }))}
+      onBlur={() => setTyping((t) => ({ ...t, [k]: undefined }))}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+      }}
+      aria-invalid={wrong(k)}
+      aria-label={k === "focus" ? "Focus minutes" : "Break minutes"}
+      title={`Whole minutes, 1 to ${POMODORO[k].max}`}
+    />
+  );
+  return (
+    <>
+      <Led text={clock(focus * 60_000)} dot={5} color="var(--ink-3)" fit />
+      <div className="tp-lengths faint">
+        <span>
+          {field("focus", focus)} min focus
+        </span>
+        <span>
+          {field("break", rest)} min break
+        </span>
+      </div>
+      <button className="btn primary sm" disabled={wrong("focus") || wrong("break")} onClick={() => run(api.timerStart("Focus", "focus", focus * 60))}>
+        <Play /> Start focus
+      </button>
+    </>
   );
 }
 

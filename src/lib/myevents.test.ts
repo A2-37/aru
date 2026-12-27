@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editorTimes, fromInputs, myEventId, toInputs } from "./myevents";
+import { dayPlus, daysAfter, editorTimes, fromInputs, myEventId, toInputs } from "./myevents";
 
 const at = (y: number, m: number, d: number, h = 0, min = 0) => Math.floor(new Date(y, m - 1, d, h, min).getTime() / 1000);
 
@@ -62,5 +62,20 @@ describe("the night the clocks go forward", () => {
       const { start, end } = editorTimes({ ...day, from: "01:30", to: "03:15" });
       expect(end - start).toBe(45 * 60);
     });
+  });
+});
+
+describe("moving an all-day event", () => {
+  it("counts the days between, and gives the same number back elsewhere", () => {
+    expect(daysAfter("2026-12-30", "2027-01-01")).toBe(2);
+    expect(dayPlus("2028-02-28", 2)).toBe("2028-03-01");
+    expect(dayPlus("1998-12-27", 0)).toBe("1998-12-27");
+  });
+  it("copes with a last day before the first, half-typed dates and silly years", () => {
+    expect(daysAfter("2026-12-27", "2026-12-01")).toBe(0);
+    expect(daysAfter("", "2026-12-01")).toBe(0);
+    expect(dayPlus("", 1)).toBe("");
+    expect(dayPlus("31998-12-27", 0)).toBe("");
+    expect(dayPlus("9999-12-31", 1)).toBe("");
   });
 });
