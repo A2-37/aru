@@ -156,12 +156,21 @@ fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::
 
 /// Is a command on PATH? (A whole path works too.)
 pub fn has(cmd: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| runnable(&d.join(cmd))))
+}
+
+/// A file this user may run.
+fn runnable(file: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return false };
+    // SAFETY: a terminated string that outlives the call.
+    file.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
 }
 
 /// A Wayland session (Aru itself still talks X11 through XWayland).
 pub fn wayland_session() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
+    // (Some scripts empty it to start a program under X11.)
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()) || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "wayland")
 }
 
 /// Is a desktop entry (or startup entry) meant for this desktop? Both lists
@@ -173,7 +182,7 @@ pub fn for_this_desktop(only: Option<&str>, not: Option<&str>) -> bool {
 fn shown_on(desktops: &str, only: Option<&str>, not: Option<&str>) -> bool {
     let here: Vec<&str> = desktops.split(':').filter(|d| !d.is_empty()).collect();
     let listed = |list: &str| list.split(';').any(|x| here.iter().any(|d| d.eq_ignore_ascii_case(x.trim())));
-    here.is_empty() || (only.is_none_or(listed) && !not.is_some_and(listed))
+    only.is_none_or(listed) && !not.is_some_and(listed)
 }
 
 /// The desktop: "gnome", "kde", "xfce", ... lowercased, last entry.
@@ -640,6 +649,71 @@ pub struct DesktopEntry {
     pub exec: Option<String>,
     /// Other names people know it by: in English, and its program's.
     pub also: Vec<String>,
+    /// What its windows call themselves (StartupWMClass), if it says.
+    pub wm_class: Option<String>,
+}
+
+/// What the `[Desktop Entry]` group of a .desktop file says.
+pub fn desktop_keys(text: &str) -> HashMap<String, String> {
+    let mut in_main = false;
+    let mut kv = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+        } else if in_main && !line.starts_with('#') {
+            if let Some((k, v)) = line.split_once('=') {
+                kv.entry(k.trim().to_string()).or_insert_with(|| v.trim().to_string());
+            }
+        }
+    }
+    kv
+}
+
+/// A name in the user's language, as people should read it. `locale` is like
+/// "pt_BR" or "ca_ES@valencia".
+pub fn name_in(kv: &HashMap<String, String>, locale: Option<&str>) -> Option<String> {
+    let named = |l: &String| kv.get(&format!("Name[{l}]"));
+    locale.and_then(|l| locale_names(l).iter().find_map(named)).or_else(|| kv.get("Name")).map(|n| unescaped(n))
+}
+
+/// The user's language as desktop files write it.
+pub fn locale() -> Option<String> {
+    let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    set("LC_ALL").or_else(|| set("LC_MESSAGES")).or_else(|| set("LANG"))
+}
+
+/// The names to look for, best first: lang_COUNTRY@MODIFIER, lang_COUNTRY,
+/// lang@MODIFIER, lang.
+fn locale_names(locale: &str) -> Vec<String> {
+    let (rest, modifier) = locale.split_once('@').map_or((locale, None), |(r, m)| (r, Some(m)));
+    let whole = rest.split('.').next().unwrap_or(rest);
+    let lang = whole.split('_').next().unwrap_or(whole);
+    let mut out: Vec<String> = Vec::new();
+    for l in [whole, lang] {
+        let with = modifier.map(|m| format!("{l}@{m}"));
+        for name in with.into_iter().chain([l.to_string()]) {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// `\s`, `\n`, `\t`, `\r` and `\\` in a desktop file's text. A name is one line.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, if c == '\\' { chars.next() } else { None }) {
+            ('\\', Some('s' | 'n' | 't' | 'r')) => out.push(' '),
+            ('\\', Some('\\') | None) => out.push('\\'),
+            ('\\', Some(other)) => out.extend(['\\', other]),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// "Files" is also "Nautilus": from `org.gnome.Nautilus.desktop`, or from the
@@ -654,21 +728,7 @@ fn known_as(path: &Path, exec: Option<&str>) -> Vec<String> {
 /// The `[Desktop Entry]` group of a .desktop file, for apps meant to show
 /// in menus. `locale` like "pt_BR" picks Name[pt_BR], else Name[pt].
 pub fn parse_desktop(text: &str, locale: Option<&str>) -> Option<(String, Option<String>, Option<String>)> {
-    let mut in_main = false;
-    let mut kv: HashMap<String, String> = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_main = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_main || line.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            kv.entry(k.trim().to_string()).or_insert_with(|| v.trim().to_string());
-        }
-    }
+    let kv = desktop_keys(text);
     if kv.get("Type").map(String::as_str) != Some("Application") {
         return None;
     }
@@ -684,23 +744,13 @@ pub fn parse_desktop(text: &str, locale: Option<&str>) -> Option<(String, Option
     if list("TryExec").is_some_and(|p| !p.is_empty() && !has(p)) {
         return None;
     }
-    let in_language = |l: &str| kv.get(&format!("Name[{l}]")).cloned();
-    let name = locale.and_then(|l| in_language(l).or_else(|| in_language(l.split('_').next()?))).or_else(|| kv.get("Name").cloned())?;
+    let name = name_in(&kv, locale)?;
     Some((name, kv.get("Icon").cloned(), kv.get("Exec").cloned()))
 }
 
 fn data_dirs() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    match std::env::var_os("XDG_DATA_HOME") {
-        Some(d) => v.push(PathBuf::from(d)),
-        None => {
-            if let Some(h) = home() {
-                v.push(h.join(".local/share"));
-            }
-        }
-    }
-    let sys = std::env::var("XDG_DATA_DIRS").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    v.extend(sys.split(':').map(PathBuf::from));
+    let set = |k: &str| std::env::var(k).ok();
+    let mut v = data_dirs_from(set("XDG_DATA_HOME").as_deref(), set("XDG_DATA_DIRS").as_deref(), home());
     if let Some(h) = home() {
         v.push(h.join(".local/share/flatpak/exports/share"));
     }
@@ -711,28 +761,41 @@ fn data_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// The specification's folders. A path that isn't whole has to be ignored.
+fn data_dirs_from(own: Option<&str>, shared: Option<&str>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let own = own.map(PathBuf::from).filter(|d| d.is_absolute()).or_else(|| Some(home?.join(".local/share")));
+    let shared = shared.filter(|s| !s.is_empty()).unwrap_or("/usr/local/share:/usr/share");
+    own.into_iter().chain(shared.split(':').map(PathBuf::from).filter(|d| d.is_absolute())).collect()
+}
+
+/// A .desktop file's id: its place in its applications folder, with dashes.
+fn desktop_id(path: &Path, dirs: &[PathBuf]) -> Option<String> {
+    let inside = dirs.iter().find_map(|d| path.strip_prefix(d.join("applications")).ok());
+    Some(inside.or_else(|| path.file_name().map(Path::new))?.to_string_lossy().replace('/', "-"))
+}
+
 /// Apps from every applications folder; the first file with a given id wins
 /// (the user's own copy beats the system one), like menus do.
 pub fn desktop_entries() -> Vec<DesktopEntry> {
-    let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let locale = set("LC_ALL").or_else(|| set("LC_MESSAGES")).or_else(|| set("LANG")).and_then(|l| l.split(['.', '@']).next().map(str::to_string));
+    let locale = locale();
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for d in data_dirs() {
         let dir = d.join("applications");
-        for e in walkdir::WalkDir::new(&dir).max_depth(2).into_iter().flatten() {
+        // (Wine makes a folder in a folder for each part of its Start menu.)
+        for e in walkdir::WalkDir::new(&dir).max_depth(16).into_iter().flatten() {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) != Some("desktop") {
                 continue;
             }
-            let id = p.strip_prefix(&dir).map(|r| r.to_string_lossy().replace('/', "-")).unwrap_or_default();
+            let id = desktop_id(p, std::slice::from_ref(&d)).unwrap_or_default();
             if !seen.insert(id) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(p) else { continue };
             if let Some((name, icon, exec)) = parse_desktop(&text, locale.as_deref()) {
                 let also = parse_desktop(&text, None).map(|(plain, ..)| plain).into_iter().chain(known_as(p, exec.as_deref())).collect();
-                out.push(DesktopEntry { path: p.to_path_buf(), name, icon, exec, also });
+                out.push(DesktopEntry { path: p.to_path_buf(), name, icon, exec, also, wm_class: desktop_keys(&text).remove("StartupWMClass").filter(|c| !c.is_empty()) });
             }
         }
     }
@@ -798,7 +861,7 @@ pub fn launch_desktop(path: &Path) -> Result<(), String> {
             return Ok(());
         }
     }
-    let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).ok_or("bad app")?;
+    let id = desktop_id(path, &data_dirs()).ok_or("bad app")?;
     start(command("gtk-launch").arg(id)).map_err(|e| e.to_string())
 }
 
@@ -882,12 +945,46 @@ mod tests {
         assert!(shown_on("Budgie:GNOME", Some("GNOME;Unity;"), None));
         assert!(shown_on("ubuntu:GNOME", Some("ubuntu;"), None));
         assert!(!shown_on("KDE", Some("GNOME;"), None) && !shown_on("KDE", None, Some("kde;")));
-        assert!(shown_on("i3", None, Some("KDE;")) && shown_on("", Some("GNOME;"), None));
+        assert!(shown_on("i3", None, Some("KDE;")) && shown_on("", None, Some("GNOME;")));
+        assert!(!shown_on("", Some("GNOME;"), None), "nobody says this is GNOME");
         let t = "[Desktop Entry]\nType=Application\nName=X\nName[pt]=P\nName[pt_BR]=B\n";
         assert_eq!(parse_desktop(t, Some("pt_BR")).unwrap().0, "B");
         assert_eq!(parse_desktop(t, Some("pt_PT")).unwrap().0, "P");
         assert_eq!(parse_desktop(&format!("{t}TryExec=not-a-program-here\n"), None), None);
         assert!(parse_desktop(&format!("{t}TryExec=/bin/sh\n"), None).is_some());
+    }
+
+    #[test]
+    fn names_as_people_read_them() {
+        assert_eq!(locale_names("ca_ES.UTF-8@valencia"), ["ca_ES@valencia", "ca_ES", "ca@valencia", "ca"]);
+        assert_eq!(locale_names("de"), ["de"]);
+        let t = "[Desktop Entry]\nType = Application\nName=Tom\\sand\\\\Jo\nName[sr]=\u{441}\nName[sr@latin]=s\n";
+        assert_eq!(parse_desktop(t, None).unwrap().0, "Tom and\\Jo");
+        assert_eq!(parse_desktop(t, Some("sr_RS@latin")).unwrap().0, "s");
+        assert_eq!(parse_desktop(t, Some("sr_RS.UTF-8")).unwrap().0, "\u{441}");
+    }
+
+    #[test]
+    fn where_apps_are_and_what_their_files_are_called() {
+        let home = || Some(PathBuf::from("/home/jo"));
+        let usual = ["/home/jo/.local/share", "/usr/local/share", "/usr/share"].map(PathBuf::from);
+        assert_eq!(data_dirs_from(Some(""), Some(""), home()), usual);
+        assert_eq!(data_dirs_from(Some("mine"), Some("/a::b"), home()), ["/home/jo/.local/share", "/a"].map(PathBuf::from));
+        let dirs = [PathBuf::from("/usr/share")];
+        assert_eq!(desktop_id(Path::new("/usr/share/applications/wine/Programs/A.desktop"), &dirs).as_deref(), Some("wine-Programs-A.desktop"));
+        assert_eq!(desktop_id(Path::new("/else/A.desktop"), &dirs).as_deref(), Some("A.desktop"));
+    }
+
+    #[test]
+    fn a_program_that_cant_run_isnt_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = std::env::temp_dir().join(format!("aru-runnable-{}", std::process::id()));
+        std::fs::write(&f, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!has(f.to_str().unwrap()));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(has(f.to_str().unwrap()) && has("sh"));
+        std::fs::remove_file(&f).unwrap();
     }
 
     #[test]

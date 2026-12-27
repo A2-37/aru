@@ -98,7 +98,40 @@ fn exe_path() -> Option<String> {
 /// a path that's gone after the next restart. Only add it from a real
 /// install. Everywhere else every path counts.
 pub fn installed_location(exe: &str) -> bool {
-    !cfg!(target_os = "macos") || !(exe.starts_with("/Volumes/") || exe.contains("/AppTranslocation/"))
+    !cfg!(target_os = "macos") || stays_put(exe, read_only(exe))
+}
+
+/// `read_only`: whether its disk is, if that can be told. A disk image is; a
+/// second disk with apps on it isn't.
+fn stays_put(exe: &str, read_only: Option<bool>) -> bool {
+    if exe.contains("/AppTranslocation/") {
+        return false;
+    }
+    let Some(on_disk) = exe.strip_prefix("/Volumes/") else { return true };
+    // An installer image has the app itself on its first level.
+    let first_level = on_disk.split('/').nth(1).is_some_and(|p| p.ends_with(".app"));
+    !read_only.unwrap_or(first_level)
+}
+
+#[cfg(target_os = "macos")]
+fn read_only(path: &str) -> Option<bool> {
+    let path = std::ffi::CString::new(path).ok()?;
+    // SAFETY: a terminated string and a struct of its own, for the call.
+    unsafe {
+        let mut disk: libc::statfs = std::mem::zeroed();
+        (libc::statfs(path.as_ptr(), &mut disk) == 0).then_some(disk.f_flags & libc::MNT_RDONLY as u32 != 0)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_only(_path: &str) -> Option<bool> {
+    None
+}
+
+/// Whether macOS' login item (a LaunchAgent) starts this exe.
+#[cfg(any(target_os = "macos", test))]
+fn agent_starts(plist: &str, exe: &str) -> bool {
+    plist.contains(&format!("<string>{exe}</string>")) && plist.contains(&format!("<string>{ARG}</string>"))
 }
 
 /// Aru's own file in the autostart folder. The autostart plugin's isn't
@@ -135,9 +168,14 @@ mod entry {
         std::fs::write(f, text(exe))
     }
 
-    pub fn off() {
-        if let Some(f) = file() {
-            let _ = std::fs::remove_file(f);
+    pub fn off() -> Result<(), String> {
+        off_at(&file().ok_or("no home folder")?)
+    }
+
+    pub(super) fn off_at(f: &Path) -> Result<(), String> {
+        match std::fs::remove_file(f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Aru still starts at login: {} couldn't be removed ({e}).", f.display())),
+            _ => Ok(()),
         }
     }
 
@@ -209,8 +247,7 @@ pub fn set(app: &AppHandle, on: bool) -> Result<(), String> {
         if on {
             return entry::on();
         }
-        entry::off();
-        Ok(())
+        entry::off()
     }
     #[cfg(not(target_os = "linux"))]
     set_by_plugin(app, on)
@@ -231,8 +268,11 @@ fn set_by_plugin(app: &AppHandle, on: bool) -> Result<(), String> {
         }
     } else {
         // A missing value is fine: it's already off.
-        let _ = l.disable();
+        let off = l.disable();
         imp::delete_task();
+        if let (Err(e), Ok(true)) = (off, l.is_enabled()) {
+            return Err(format!("Aru still starts at login: {e}"));
+        }
     }
     Ok(())
 }
@@ -273,8 +313,21 @@ fn repair_by_plugin(app: &AppHandle) {
         imp::delete_task();
         return;
     }
-    let current = imp::run_value();
-    if !run_value_ok(current.as_deref(), &exe) {
+    #[cfg(target_os = "macos")]
+    let (current, ok) = {
+        // Where the autostart plugin puts it.
+        let agent = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Library/LaunchAgents").join(format!("{}.plist", app.package_info().name)));
+        let agent = agent.and_then(|f| std::fs::read_to_string(f).ok());
+        let ok = agent.as_ref().is_some_and(|t| agent_starts(t, &exe));
+        (agent.map(|_| "another copy"), ok)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (current, ok) = {
+        let current = imp::run_value();
+        let ok = run_value_ok(current.as_deref(), &exe);
+        (current, ok)
+    };
+    if !ok {
         match app.autolaunch().enable() {
             Ok(()) => log(&format!("startup entry repaired (was {current:?})")),
             Err(e) => log(&format!("startup entry could not be repaired: {e}")),
@@ -439,6 +492,8 @@ mod tests {
         std::fs::write(&f, &off).unwrap();
         assert!(repair_at(&f, "/opt/aru").is_some_and(|w| w.contains("leaving it off")));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), off, "switched off elsewhere stays off");
+        assert_eq!((entry::off_at(&f), entry::off_at(&f)), (Ok(()), Ok(())), "off already is fine");
+        assert!(entry::off_at(f.parent().unwrap()).is_err(), "it's still there");
         std::fs::remove_dir_all(f.parent().unwrap().parent().unwrap()).unwrap();
     }
 
@@ -449,6 +504,17 @@ mod tests {
         let translocated = installed_location("/private/var/folders/x/T/AppTranslocation/1/d/Aru.app/Contents/MacOS/aru");
         assert_eq!(from_dmg, !cfg!(target_os = "macos"));
         assert_eq!(translocated, !cfg!(target_os = "macos"));
+        let second_disk = "/Volumes/Data/Applications/Aru.app/Contents/MacOS/aru";
+        assert!(stays_put(second_disk, None) && stays_put(second_disk, Some(false)) && !stays_put(second_disk, Some(true)));
+        assert!(!stays_put("/Volumes/Aru/Aru.app/Contents/MacOS/aru", None));
+        assert!(!stays_put("/private/x/AppTranslocation/1/d/Aru.app/Contents/MacOS/aru", Some(false)));
+    }
+
+    #[test]
+    fn a_healthy_login_item_is_left_alone() {
+        let plist = "<array><string>/Applications/Aru.app/Contents/MacOS/aru</string><string>--background</string></array>";
+        assert!(agent_starts(plist, "/Applications/Aru.app/Contents/MacOS/aru"));
+        assert!(!agent_starts(plist, "/Users/jo/Applications/Aru.app/Contents/MacOS/aru"));
     }
 
     const EXE: &str = r"C:\Users\me\AppData\Local\Aru\aru.exe";
