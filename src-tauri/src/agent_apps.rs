@@ -1,5 +1,5 @@
 //! Live sessions of the agents that keep them in files of their own:
-//! Antigravity, T3 Code and ZCode here, Copilot CLI and OpenCode in modules
+//! Antigravity, T3 Code and ZCode here, Copilot CLI, OpenCode and Kilo in modules
 //! of their own (`copilot`, `opencode`). No API, no network, and every
 //! database is opened read-only, so Aru never writes next to them.
 //!
@@ -82,6 +82,7 @@ pub fn name(tool: &str) -> &'static str {
         ZCODE => "ZCode",
         copilot::ID => "Copilot",
         opencode::ID => "OpenCode",
+        opencode::KILO => "Kilo",
         "codex" => "Codex",
         "claude" => "Claude",
         _ => "Agent",
@@ -372,8 +373,10 @@ pub fn live(at: i64, on: impl Fn(&str) -> bool) -> Vec<Agent> {
     if on(copilot::ID) {
         out.extend(copilot::live(at));
     }
-    if on(opencode::ID) {
-        out.extend(opencode::live(&home, at));
+    for app in [opencode::ID, opencode::KILO] {
+        if on(app) {
+            out.extend(opencode::live(app, &home, at));
+        }
     }
     out.sort_by_key(|a| std::cmp::Reverse(a.updated));
     out

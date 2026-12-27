@@ -26,6 +26,7 @@ pub const T3CODE: &str = "track.agents.t3code";
 pub const ZCODE: &str = "track.agents.zcode";
 pub const COPILOT: &str = "track.agents.copilot";
 pub const OPENCODE: &str = "track.agents.opencode";
+pub const KILO: &str = "track.agents.kilo";
 
 /// Whether `id` is on, given the saved `features.off` value. Missing or
 /// unreadable means everything is on: a broken setting never hides anything.
@@ -41,7 +42,7 @@ pub fn on(app: &AppHandle, id: &str) -> bool {
 }
 
 /// The tracker id of a coding agent app ("claude", "codex", "antigravity",
-/// "t3code", "zcode", "copilot", "opencode").
+/// "t3code", "zcode", "copilot", "opencode", "kilo").
 pub fn agent(tool: &str) -> String {
     format!("track.agents.{tool}")
 }
