@@ -99,14 +99,14 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 ### 0.3.42 · Next
 
+- **Birthdays.** Your own events can repeat every year.
+- **Your own Pomodoro.** Pick how long to focus and how long to rest.
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
 - **Faster Money setup.** The first sync takes minutes, not hours.
 
 ### Ideas · No version yet
 
 - **More tools on Mac.** [Snippets](https://github.com/aryamthecodebreaker/aru/issues/115), [pin a window on top](https://github.com/aryamthecodebreaker/aru/issues/114), [monitor brightness](https://github.com/aryamthecodebreaker/aru/issues/113).
-- **Birthdays.** [Events that repeat every year](https://github.com/aryamthecodebreaker/aru/issues/100).
-- **Your own Pomodoro.** [Pick the focus and break lengths](https://github.com/aryamthecodebreaker/aru/issues/106).
 
 Not started. [Want to build one?](https://github.com/aryamthecodebreaker/aru/issues?q=is%3Aopen+label%3A%22good+first+issue%22%2C%22help+wanted%22)
 

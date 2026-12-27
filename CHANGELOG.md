@@ -4,6 +4,9 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Birthdays.** Your events can repeat every year: pick **Every year** in the event window, here or in Google Calendar. A birthday on 29 February shows on the 28th in other years. Setting an all-day event's first day back to the year of birth now moves its last day too.
+- **Your own Pomodoro.** Type how many minutes to focus and to rest in Timers. Aru keeps them for next time.
+
 ## [0.3.41](docs/releases/v0.3.41.md)
 
 - **Closed Google's page by mistake? Aru no longer gets stuck.** While it waits you get **Open the page again** and **Cancel**, and when you come back without signing in, the **Sign in with Google** button is back by itself. "Sign in again" on the notch, in Settings, Mail and Calendar can also be pressed again at any time.
