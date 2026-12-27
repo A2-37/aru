@@ -125,7 +125,7 @@ function MonitorControls({ fail }: ToolCtx) {
 export const tool: ToolDef = {
   id: "monitor-controls",
   name: "Monitor controls",
-  blurb: "Brightness, contrast and input.",
+  blurb: IS_MAC ? "Brightness, contrast and volume." : "Brightness, contrast and input.",
   icon: Monitor,
   group: "Screen",
   platforms: ["windows", "mac"],

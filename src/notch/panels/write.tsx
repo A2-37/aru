@@ -351,14 +351,15 @@ export function SnippetsPanel() {
             {editing ? "Save" : (<><Plus /> Add</>)}
           </button>
         </div>
-        <p className="faint">Type a shortcut in any app and it turns into the text. Starting shortcuts with ; or / stops them firing inside normal words. Aru's own windows are left alone.</p>
-        {waiting && !allowed && (
+        {waiting && !allowed ? (
           <div className="notice info">
-            <span className="grow">Turn on Aru in System Settings › Privacy &amp; Security › Accessibility to use these. Already on? Remove Aru there with −, then allow it again: macOS forgets after an update.</span>
+            <span className="grow">To type these, Aru needs Accessibility access. Already on? macOS forgets after an update: remove Aru there with −, then allow it again.</span>
             <button type="button" className="btn sm" onClick={() => void api.snippetsAccess(true).then(setAllowed, () => {})}>
               Allow
             </button>
           </div>
+        ) : (
+          <p className="faint">Type a shortcut in any app and it turns into the text. Starting shortcuts with ; or / stops them firing inside normal words. Aru's own windows are left alone.</p>
         )}
       </form>
       <ul className="notesp-list">
