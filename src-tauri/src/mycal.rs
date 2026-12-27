@@ -2,7 +2,7 @@
 //! Events are added and edited in Aru and show up next to the linked
 //! calendars everywhere (week view, notch, meeting alerts).
 
-use chrono::{Datelike, Duration, Local, NaiveDateTime, TimeZone, Weekday};
+use chrono::{Datelike, Duration, Local, NaiveDateTime, Offset, TimeZone, Weekday};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -143,37 +143,54 @@ pub fn delete(db: &Connection, id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn local_naive(ts: i64) -> NaiveDateTime {
-    Local.timestamp_opt(ts, 0).single().map(|d| d.naive_local()).unwrap_or_default()
+/// What a clock in this zone shows at a moment.
+pub fn wall<Z: TimeZone>(zone: &Z, ts: i64) -> NaiveDateTime {
+    zone.timestamp_opt(ts, 0).single().map(|d| d.naive_local()).unwrap_or_default()
 }
 
-fn to_ts(n: NaiveDateTime) -> i64 {
-    // A wall time skipped by a DST change: use the earliest valid reading.
-    Local.from_local_datetime(&n).earliest().map(|d| d.timestamp()).unwrap_or_else(|| n.and_utc().timestamp())
-}
-
-fn add_months(n: NaiveDateTime, months: u32) -> Option<NaiveDateTime> {
-    n.checked_add_months(chrono::Months::new(months))
-}
-
-/// Start times (unix secs) of an event's occurrences overlapping [from, to).
-pub fn occurrence_starts(e: &MyEvent, from: i64, to: i64) -> Vec<i64> {
-    let len = e.end - e.start;
-    if e.repeat.is_empty() {
-        return if e.start < to && e.end > from { vec![e.start] } else { vec![] };
+/// The moment a clock in this zone shows a time. A time that comes twice is
+/// the first one. A time the clock skips in spring is read with the offset
+/// from before the change, so 02:30 becomes 03:30 (RFC 5545, 3.3.5).
+pub fn moment<Z: TimeZone>(zone: &Z, n: NaiveDateTime) -> i64 {
+    if let Some(d) = zone.from_local_datetime(&n).earliest() {
+        return d.timestamp();
     }
-    let first = local_naive(e.start);
+    // Samoa once skipped a whole day.
+    let before = (1..=25).find_map(|h| zone.from_local_datetime(&n.checked_sub_signed(Duration::hours(h))?).latest());
+    n.and_utc().timestamp() - before.map_or(0, |d| d.offset().fix().local_minus_utc() as i64)
+}
+
+/// Start and end (unix secs) of an event's occurrences overlapping [from, to).
+fn occurrences<Z: TimeZone>(zone: &Z, e: &MyEvent, from: i64, to: i64) -> Vec<(i64, i64)> {
+    if e.repeat.is_empty() {
+        return if e.start < to && e.end > from { vec![(e.start, e.end)] } else { vec![] };
+    }
+    let first = wall(zone, e.start);
+    let len = e.end - e.start;
+    // An all-day event lasts whole days, also when a day has 23 or 25 hours.
+    let days = ((wall(zone, e.end) - first).num_hours() + 12).div_euclid(24).max(1);
+    // Begin just before the asked range, however long ago the event started.
+    let reach = wall(zone, from.saturating_sub(len).max(e.start));
+    let gone = (reach.date() - first.date()).num_days();
+    let skip = match e.repeat.as_str() {
+        "daily" | "weekdays" => gone - 2,
+        "weekly" => gone / 7 - 1,
+        "monthly" => (reach.year() - first.year()) as i64 * 12 + reach.month() as i64 - first.month() as i64 - 1,
+        _ => return vec![],
+    }
+    .max(0);
     let mut out = vec![];
-    // Hard cap: a few years of daily events is far more than any view asks for.
-    for i in 0..5000u32 {
+    // More than ten years of days in one go: far past what any view asks for.
+    for i in skip..skip + 5000 {
         let n = match e.repeat.as_str() {
-            "daily" | "weekdays" => first.checked_add_signed(Duration::days(i as i64)),
-            "weekly" => first.checked_add_signed(Duration::weeks(i as i64)),
-            "monthly" => add_months(first, i),
-            _ => None,
+            "weekly" => first.checked_add_signed(Duration::weeks(i)),
+            "monthly" => first.checked_add_months(chrono::Months::new(i as u32)),
+            _ => first.checked_add_signed(Duration::days(i)),
         };
         let Some(n) = n else { break };
-        let s = to_ts(n);
+        // The first one is the saved moment itself: a time that comes twice
+        // in autumn may mean the second.
+        let s = if i == 0 { e.start } else { moment(zone, n) };
         if s >= to {
             break;
         }
@@ -184,14 +201,21 @@ pub fn occurrence_starts(e: &MyEvent, from: i64, to: i64) -> Vec<i64> {
         if e.repeat == "monthly" && n.day() != first.day() {
             continue;
         }
-        if s + len > from {
-            out.push(s);
+        let end = if i == 0 {
+            e.end
+        } else if e.all_day {
+            n.checked_add_signed(Duration::days(days)).map_or(s + len, |x| moment(zone, x))
+        } else {
+            s + len
+        };
+        if end > from {
+            out.push((s, end));
         }
     }
     out
 }
 
-fn to_event(e: &MyEvent, start: i64) -> Event {
+fn to_event(e: &MyEvent, start: i64, end: i64) -> Event {
     Event {
         account: ACCOUNT.into(),
         calendar: CALENDAR.into(),
@@ -201,7 +225,7 @@ fn to_event(e: &MyEvent, start: i64) -> Event {
         location: e.location.clone(),
         description: e.notes.clone(),
         start,
-        end: start + (e.end - e.start),
+        end,
         all_day: e.all_day,
         meet: crate::mail::meet_link(&format!("{} {}", e.link, e.location), &e.notes),
         link: e.link.clone(),
@@ -215,8 +239,8 @@ pub fn events(db: &Connection, from: i64, to: i64) -> rusqlite::Result<Vec<Event
     let all: Vec<MyEvent> = s.query_map(params![to, from], row)?.collect::<Result<_, _>>()?;
     let mut out = vec![];
     for e in &all {
-        for st in occurrence_starts(e, from, to) {
-            out.push(to_event(e, st));
+        for (start, end) in occurrences(&Local, e, from, to) {
+            out.push(to_event(e, start, end));
         }
     }
     out.sort_by_key(|e| e.start);
@@ -279,25 +303,51 @@ mod tests {
     #[test]
     fn repeats() {
         // A Monday 16:00 local, one hour.
-        let mon = to_ts(chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap().and_hms_opt(16, 0, 0).unwrap());
+        let mon = moment(&Local, chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap().and_hms_opt(16, 0, 0).unwrap());
         let mut e = ev("Gym", mon, mon + 3600);
         let week = (mon, mon + 7 * 86_400);
         e.repeat = "daily".into();
-        assert_eq!(occurrence_starts(&e, week.0, week.1).len(), 7);
+        assert_eq!(occurrences(&Local, &e, week.0, week.1).len(), 7);
         e.repeat = "weekdays".into();
-        assert_eq!(occurrence_starts(&e, week.0, week.1).len(), 5);
+        assert_eq!(occurrences(&Local, &e, week.0, week.1).len(), 5);
         e.repeat = "weekly".into();
-        assert_eq!(occurrence_starts(&e, week.0, week.1 + 14 * 86_400).len(), 3);
+        assert_eq!(occurrences(&Local, &e, week.0, week.1 + 14 * 86_400).len(), 3);
         // Nothing before the first one.
-        assert!(occurrence_starts(&e, mon - 30 * 86_400, mon).is_empty());
+        assert!(occurrences(&Local, &e, mon - 30 * 86_400, mon).is_empty());
         e.repeat = "monthly".into();
-        assert_eq!(occurrence_starts(&e, mon, mon + 95 * 86_400).len(), 4);
+        assert_eq!(occurrences(&Local, &e, mon, mon + 95 * 86_400).len(), 4);
         // Monthly on the 31st only lands on months that have one.
-        let d31 = to_ts(chrono::NaiveDate::from_ymd_opt(2027, 1, 31).unwrap().and_hms_opt(9, 0, 0).unwrap());
+        let d31 = moment(&Local, chrono::NaiveDate::from_ymd_opt(2027, 1, 31).unwrap().and_hms_opt(9, 0, 0).unwrap());
         let mut m = ev("Rent", d31, d31 + 600);
         m.repeat = "monthly".into();
-        let n = occurrence_starts(&m, d31, d31 + 100 * 86_400);
+        let n = occurrences(&Local, &m, d31, d31 + 100 * 86_400);
         assert_eq!(n.len(), 2); // Jan 31, Mar 31 (Feb and Apr have no 31st)
+    }
+
+    #[test]
+    fn repeats_across_clock_changes_and_long_ago() {
+        use chrono_tz::America::New_York as Z;
+        let at = |y, m, d, h, mi| moment(&Z, chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, mi, 0).unwrap());
+        let daily = |start, end| MyEvent { repeat: "daily".into(), ..ev("x", start, end) };
+        let day = 86_400;
+        // Still there 26 years later, in every kind of repeat.
+        let old = at(2000, 1, 1, 9, 0);
+        for (repeat, from) in [("daily", at(2026, 1, 1, 0, 0)), ("weekdays", at(2026, 1, 1, 0, 0)), ("weekly", at(2026, 1, 3, 0, 0)), ("monthly", at(2026, 1, 1, 0, 0))] {
+            let e = MyEvent { repeat: repeat.into(), ..ev("x", old, old + 3600) };
+            assert_eq!(occurrences(&Z, &e, from, from + day), vec![(from + 9 * 3600, from + 10 * 3600)], "{repeat}");
+        }
+        // 02:30 doesn't exist on March 8: it's 03:30 that day, never the evening before.
+        let s = at(2026, 3, 7, 2, 30);
+        let got: Vec<i64> = occurrences(&Z, &daily(s, s + 1800), s, s + 2 * day + 1).iter().map(|o| o.0).collect();
+        assert_eq!(got, vec![s, at(2026, 3, 8, 3, 30), at(2026, 3, 9, 2, 30)]);
+        // The second 01:30 of November 1 stays the second one.
+        let s = at(2026, 11, 1, 1, 30) + 3600;
+        assert_eq!(occurrences(&Z, &daily(s, s + 1800), s - day, s + 1)[0].0, s);
+        // An all-day event ends at midnight on a 23-hour day too.
+        let mut e = daily(at(2026, 3, 7, 0, 0), at(2026, 3, 8, 0, 0));
+        e.all_day = true;
+        let got = occurrences(&Z, &e, at(2026, 3, 8, 0, 0), at(2026, 3, 10, 0, 0));
+        assert_eq!(got, vec![(at(2026, 3, 8, 0, 0), at(2026, 3, 9, 0, 0)), (at(2026, 3, 9, 0, 0), at(2026, 3, 10, 0, 0))]);
     }
 
     #[test]

@@ -7,14 +7,16 @@ import { useEffect, type ReactNode } from "react";
 import { api, errText } from "../../../lib/api";
 import { dateText } from "../../../lib/intl";
 import { useJsonSetting } from "../../../lib/hooks";
+import { OS } from "../../../lib/platform";
 import { toolFiles } from "../types";
+import { lastPart } from "./names";
 
 /** Call one of this tool family's Rust actions. */
 export const ft = <T,>(tool: string, action: string, args?: unknown) => api.tool<T>(tool, action, args);
 
-export const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+export const baseName = (p: string) => lastPart(p, OS === "windows");
 export const dirName = (p: string) => {
-  const i = Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/"));
+  const i = Math.max(OS === "windows" ? p.lastIndexOf("\\") : -1, p.lastIndexOf("/"));
   return i > 0 ? p.slice(0, i) : p;
 };
 

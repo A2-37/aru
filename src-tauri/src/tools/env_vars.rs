@@ -202,21 +202,22 @@ pub mod unix {
             self.config.join("aru/env.fish")
         }
         /// The files that read ours, with whether to make one that isn't there.
-        fn readers(&self) -> Vec<(PathBuf, bool, String)> {
+        /// `every`: also those of a shell that isn't here (any more).
+        fn readers(&self, every: bool) -> Vec<(PathBuf, bool, String)> {
             let sh = block(&format!("[ -r {0} ] && . {0}", quoted(&self.sh())));
             let mut out = Vec::new();
             // bash at sign-in reads only the first of these that exists, and
             // most desktops read ~/.profile then too.
-            let login = [".bash_profile", ".bash_login"].iter().map(|f| self.home.join(f)).find(|p| p.exists());
-            out.extend(login.map(|p| (p, true, sh.clone())));
+            let login = [".bash_profile", ".bash_login"].iter().map(|f| self.home.join(f)).filter(|p| p.exists());
+            out.extend(login.take(if every { 2 } else { 1 }).map(|p| (p, true, sh.clone())));
             out.push((self.home.join(".profile"), true, sh.clone()));
             out.push((self.home.join(".bashrc"), (self.has)("bash") && cfg!(target_os = "linux"), sh.clone()));
-            if (self.has)("zsh") {
+            if every || (self.has)("zsh") {
                 // Not .zshenv: macOS puts its own folders in front of PATH after it.
                 out.push((self.zsh.join(".zprofile"), true, sh.clone()));
                 out.push((self.zsh.join(".zshrc"), true, sh));
             }
-            if (self.has)("fish") {
+            if every || (self.has)("fish") {
                 out.push((self.config.join("fish/config.fish"), true, block(&format!("test -r {0}; and source {0}", quoted(&self.fish())))));
             }
             out
@@ -240,7 +241,13 @@ pub mod unix {
     /// Aru's own note that a terminal has them all (see `files`).
     const STAMP: &str = "ARU_ENV";
 
+    /// Bash sets these itself and lets nobody change them.
+    const FIXED: [&str; 6] = ["BASHOPTS", "BASH_VERSINFO", "EUID", "PPID", "SHELLOPTS", "UID"];
+
     pub fn valid(v: &Var) -> Result<(), String> {
+        if FIXED.contains(&v.name.as_str()) {
+            return Err(format!("The terminal sets {} itself, and it can't be changed. Pick another name", v.name));
+        }
         if v.name == STAMP {
             return Err(format!("Aru uses {STAMP} itself. Pick another name"));
         }
@@ -251,8 +258,8 @@ pub mod unix {
         if v.value.chars().any(char::is_control) {
             return Err("The value must be on one line".into());
         }
-        if v.name == "PATH" && !refers(&v.value).iter().any(|n| n == "PATH") {
-            return Err("Keep $PATH in the list, or your terminals won't find their commands".into());
+        if v.name == "PATH" && !v.value.split(':').any(|p| p == "$PATH" || p == "${PATH}") {
+            return Err("Keep $PATH as an entry of its own in the list, or your terminals won't find their commands".into());
         }
         Ok(())
     }
@@ -269,8 +276,14 @@ pub mod unix {
         Some((name, if braces { after.strip_prefix('}')? } else { after }))
     }
 
+    /// Whether an entry starts with ~, the home folder.
+    fn at_home(s: &str) -> bool {
+        s.strip_prefix('~').is_some_and(|r| r.is_empty() || r.starts_with(['/', ':']))
+    }
+
     fn refers(value: &str) -> Vec<String> {
-        value.match_indices('$').filter_map(|(i, _)| Some(reference(&value[i..])?.0.to_string())).collect()
+        let named = value.match_indices('$').filter_map(|(i, _)| Some(reference(&value[i..])?.0.to_string()));
+        named.chain(value.split(':').any(at_home).then(|| "HOME".into())).collect()
     }
 
     /// The value between double quotes. Only `$NAME` means something in it.
@@ -280,15 +293,16 @@ pub mod unix {
         let mut start = true;
         while let Some(c) = rest.chars().next() {
             // Quotes stop ~ from being the home folder.
-            if start && c == '~' && matches!(rest[1..].chars().next(), None | Some('/' | ':')) {
-                out.push_str("$HOME");
+            if start && at_home(rest) {
+                out.push_str(if fish { "$HOME" } else { "${HOME-}" });
                 rest = &rest[1..];
                 start = false;
                 continue;
             }
             if let Some((name, after)) = reference(rest) {
-                // Quotes that end and start again part it from what follows.
-                out.push_str(&if fish { format!("${name}\"\"") } else { format!("${{{name}}}") });
+                // Quotes that end and start again part it from what follows. The
+                // dash: one that isn't set is empty, also for a shell that stops at those.
+                out.push_str(&if fish { format!("${name}\"\"") } else { format!("${{{name}-}}") });
                 rest = after;
                 start = false;
                 continue;
@@ -391,7 +405,22 @@ pub mod unix {
         done
     }
 
+    /// All of it, or (as far as the disk allows) the variables there were.
     pub fn write(at: &Place, vars: &[Var]) -> Result<(), String> {
+        let was = [at.fish(), at.sh()].map(|p| (std::fs::read_to_string(&p).ok(), p));
+        let done = write_all(at, vars);
+        if done.is_err() {
+            for (text, path) in &was {
+                let _ = match text {
+                    Some(t) => replace(path, t),
+                    None => std::fs::remove_file(path),
+                };
+            }
+        }
+        done
+    }
+
+    fn write_all(at: &Place, vars: &[Var]) -> Result<(), String> {
         let (sh, fish) = files(vars);
         let on = !vars.is_empty();
         if on {
@@ -401,7 +430,7 @@ pub mod unix {
                 replace(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         }
-        for (path, make, block) in at.readers() {
+        for (path, make, block) in at.readers(!on) {
             if on && !make && !path.exists() {
                 continue;
             }
@@ -663,6 +692,50 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(home.join(".config/aru")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, ["env.new"]);
         assert_eq!(std::fs::read_to_string(home.join(".config/aru/env.new")).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn failed_saves_strict_shells_and_shells_that_left() {
+        use super::unix::*;
+        let home = std::env::temp_dir().join(format!("aru-env-more-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut at = Place { home: home.clone(), config: home.join(".config"), zsh: home.clone(), has: |_| true };
+        let var = |n: &str, v: &str| Some(Var { name: n.into(), value: v.into(), expand: false });
+        let log = home.join("log");
+        assert!(set(&at, None, var("UID", "123"), &log).unwrap_err().contains("itself"));
+        // The first folder of PATH must stay whole.
+        for bad in ["/extra$PATH", "${PATH}extra:/x", "$PATH2:/x"] {
+            assert!(set(&at, None, var("PATH", bad), &log).is_err(), "{bad}");
+        }
+        set(&at, None, var("ARU_DIR", "~/bin"), &log).unwrap();
+        set(&at, None, var("HOME", "/changed"), &log).unwrap();
+        set(&at, None, var("ARU_OPT", "$ARU_MISSING/foo"), &log).unwrap();
+        // ~ is the new home, and a name that isn't set doesn't stop a strict shell.
+        let script = format!(". '{}'; echo \"$ARU_DIR $ARU_OPT\"", home.join(".config/aru/env.sh").display());
+        let out = std::process::Command::new("bash").args(["--noprofile", "--norc", "-euc", &script]).env_remove("ARU_ENV").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/changed/bin /foo\n", "{}", String::from_utf8_lossy(&out.stderr));
+
+        // A save that fails anywhere leaves both files as they were.
+        let both = || ["env.sh", "env.fish"].map(|f| std::fs::read_to_string(home.join(".config/aru").join(f)).unwrap());
+        let before = both();
+        let zshrc = std::fs::read(home.join(".zshrc")).unwrap();
+        std::fs::remove_file(home.join(".zshrc")).unwrap();
+        std::fs::create_dir(home.join(".zshrc")).unwrap();
+        assert!(set(&at, None, var("ARU_NEW", "1"), &log).is_err());
+        assert_eq!(both(), before);
+        std::fs::remove_dir(home.join(".zshrc")).unwrap();
+        std::fs::write(home.join(".zshrc"), zshrc).unwrap();
+
+        // Off cleans up after a shell that isn't found any more, too.
+        at.has = |_| false;
+        for v in read(&at).unwrap() {
+            set(&at, Some(&v.name), None, &log).unwrap();
+        }
+        for f in [".zshrc", ".zprofile", ".profile", ".config/fish/config.fish", ".config/aru"] {
+            assert!(!home.join(f).exists(), "{f}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -151,7 +151,8 @@ mod entry {
 
     fn program() -> Option<String> {
         let image = std::env::var("APPIMAGE").ok().filter(|p| !p.is_empty());
-        image.or_else(super::exe_path).map(|p| crate::system::linux::not_deleted(&p).to_string())
+        // (Only the system adds " (deleted)", to a path it was asked for.)
+        image.or_else(|| super::exe_path().map(|p| crate::system::linux::not_deleted(&p).to_string()))
     }
 
     pub fn is_on() -> bool {

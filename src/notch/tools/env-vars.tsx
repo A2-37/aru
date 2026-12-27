@@ -4,8 +4,8 @@ import { api } from "../../lib/api";
 import { useJsonSetting } from "../../lib/hooks";
 import { OS } from "../../lib/platform";
 import { Notice, Seg, Spinner, Switch } from "../../ui/controls";
-import { expandOf, sameName, toggleProfile, type Profile, type Var } from "./env-profiles";
-import { repeats } from "./files/names";
+import { expandOf, profileVars, sameName, toggleProfile, type Profile, type Var } from "./env-profiles";
+import { repeats, withoutBlanks } from "./files/names";
 import { errText, fmtDate, ft } from "./files/shared";
 import type { ToolCtx, ToolDef } from "./types";
 
@@ -117,7 +117,7 @@ function Editor({ scope, init, taken, onSave, onCancel, onDelete }: { scope: Sco
           disabled={busy || !name.trim() || !!clash}
           onClick={async () => {
             setBusy(true);
-            const clean = asList ? value.split(SEP).filter((s) => s.trim()).join(SEP) : value;
+            const clean = asList ? withoutBlanks(value, init?.value ?? "", SEP, !WIN) : value;
             await onSave(init?.name ?? null, { name: name.trim(), value: clean, expand: WIN && expandOf(clean, init?.expand) }).finally(() => setBusy(false));
           }}
         >
@@ -289,14 +289,12 @@ function EnvVars({ flash, fail }: ToolCtx) {
                   className="btn sm primary"
                   disabled={!draft.name.trim() || profiles.some((p) => p.name === draft.name.trim())}
                   onClick={() => {
-                    const pv = draft.text
-                      .split(/\r?\n/)
-                      .map((l) => l.trim())
-                      .filter((l) => l.includes("=") && !l.startsWith("="))
-                      .map((l) => ({ name: l.slice(0, l.indexOf("=")).trim(), value: l.slice(l.indexOf("=") + 1).trim() }));
+                    const { vars: pv, bad } = profileVars(draft.text);
+                    if (bad) return setErr(`Line ${bad.line} isn't a NAME=value line: ${bad.text}`);
                     if (!pv.length) return setErr("Add at least one NAME=value line.");
                     void setProfiles([...profiles, { name: draft.name.trim(), vars: pv, on: false }]);
                     setDraft(null);
+                    setErr(null);
                   }}
                 >
                   Save profile

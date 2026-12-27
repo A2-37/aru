@@ -826,7 +826,7 @@ function Board(props: {
         {/* The player panel already has these controls, larger. */}
         {p.id !== "media" && <MiniPlayer />}
         {d.stats?.battery != null && (
-          <span className="batt" title={d.stats.charging ? "Charging" : "On battery"}>
+          <span className="batt" title={d.stats.charging ? "Plugged in" : "On battery"}>
             {d.stats.battery}%<i style={{ width: `${d.stats.battery}%` }} className={d.stats.charging ? "chg" : ""} />
           </span>
         )}

@@ -24,6 +24,10 @@ describe("lengthText", () => {
 });
 
 describe("eventWhen", () => {
+  it("shows one time for a reminder without an end", () => {
+    const s = new Date(2026, 11, 10, 9, 0).getTime();
+    expect(eventWhen({ start: s / 1000, end: s / 1000, all_day: false })).toBe(`${dayLong(s)} · ${time(s)}`);
+  });
   const at = (day: number, hour = 0) => new Date(2026, 11, day, hour).getTime() / 1000;
 
   it("names one all-day date, not the midnight it ends on", () => {

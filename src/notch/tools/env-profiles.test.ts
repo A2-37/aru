@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toggleProfile, type Env, type Profile, type Var } from "./env-profiles";
+import { profileVars, toggleProfile, type Env, type Profile, type Var } from "./env-profiles";
 
 const v = (name: string, value: string): Var => ({ name, value, expand: false });
 const profile = (name: string, vars: Record<string, string>): Profile => ({ name, on: false, vars: Object.entries(vars).map(([name, value]) => ({ name, value })) });
@@ -52,5 +52,12 @@ describe("environment profiles", () => {
     expect(c.value("TWO")).toBe("mine too");
     expect(c.s.profiles[0]).toMatchObject({ on: true, saved: [v("ONE", "mine"), v("TWO", "mine too")] });
     expect(c.s.profiles[1].on).toBe(false);
+  });
+});
+
+describe("profileVars", () => {
+  it("reads every line, or says which one it can't", () => {
+    expect(profileVars("# java\nFIRST=1\n\n SECOND = a=b \n")).toEqual({ vars: [{ name: "FIRST", value: "1" }, { name: "SECOND", value: "a=b" }] });
+    expect(profileVars("FIRST=1\nSECOND 2\nTHIRD=3").bad).toEqual({ line: 2, text: "SECOND 2" });
   });
 });

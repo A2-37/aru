@@ -5,7 +5,7 @@ import { Notice, Seg, Spinner, Switch } from "../../ui/controls";
 import { useJsonSetting } from "../../lib/hooks";
 import { createSession } from "../../lib/store";
 import { changedPart } from "./files/names";
-import { errText, ft, PathPicker, PickArea } from "./files/shared";
+import { baseName, errText, ft, PathPicker, PickArea } from "./files/shared";
 import type { ToolCtx, ToolDef } from "./types";
 
 // Owner: thread "Build file tools". Native side: src-tauri/src/tools/bulk_rename.rs.
@@ -191,7 +191,7 @@ function BulkRename({ flash }: ToolCtx) {
       {!!seen?.left_out && <Notice>That's a lot of files. These are the first {plan.length.toLocaleString()}; {seen.left_out.toLocaleString()} more won't be renamed.</Notice>}
       {last && last.failed.length > 0 && (
         <Notice>
-          {last.failed.slice(0, 3).map(([p, why]) => `${p.split(/[\\/]/).pop()}: ${why}`).join(" · ")}
+          {last.failed.slice(0, 3).map(([p, why]) => `${baseName(p)}: ${why}`).join(" · ")}
           {last.failed.length > 3 ? ` · and ${last.failed.length - 3} more` : ""}
         </Notice>
       )}

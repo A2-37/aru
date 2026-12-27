@@ -42,11 +42,15 @@ fn without_appdir(name: &str, value: &str, dir: &str) -> Option<String> {
     if ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME"].contains(&name) {
         return None;
     }
-    if !value.contains(dir) {
+    // Whole folders: /app2 isn't in /app, and a link that mentions it isn't a path.
+    let own = |p: &&str| Path::new(p).starts_with(dir);
+    if !value.split(':').any(|p| own(&p)) {
         return Some(value.to_string());
     }
-    let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.starts_with(dir)).collect();
-    (!kept.is_empty()).then(|| kept.join(":"))
+    // An empty entry can mean something (in MANPATH), but not all by itself:
+    // that's what is left when the AppImage added to a variable that wasn't there.
+    let kept: Vec<&str> = value.split(':').filter(|p| !own(p)).collect();
+    kept.iter().any(|p| !p.is_empty()).then(|| kept.join(":"))
 }
 
 /// Put this process' environment back to that, just before Aru starts itself
@@ -185,9 +189,10 @@ fn shown_on(desktops: &str, only: Option<&str>, not: Option<&str>) -> bool {
     only.is_none_or(listed) && !not.is_some_and(listed)
 }
 
-/// The desktop: "gnome", "kde", "xfce", ... lowercased, last entry.
+/// The desktop, lowercased: "kde", or all its names, as in "ubuntu:gnome" and
+/// "gnome:custom". Ask whether it contains one.
 pub fn desktop() -> String {
-    std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').next_back().unwrap_or("").to_lowercase()
+    std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase()
 }
 
 pub fn home() -> Option<PathBuf> {
@@ -673,8 +678,28 @@ pub fn desktop_keys(text: &str) -> HashMap<String, String> {
 /// A name in the user's language, as people should read it. `locale` is like
 /// "pt_BR" or "ca_ES@valencia".
 pub fn name_in(kv: &HashMap<String, String>, locale: Option<&str>) -> Option<String> {
-    let named = |l: &String| kv.get(&format!("Name[{l}]"));
+    let named = |l: &String| kv.get(&format!("Name[{l}]")).filter(|n| !n.is_empty());
     locale.and_then(|l| locale_names(l).iter().find_map(named)).or_else(|| kv.get("Name")).map(|n| unescaped(n))
+}
+
+/// Whether a desktop file starts a program: with a command, or over D-Bus.
+pub fn runs(kv: &HashMap<String, String>) -> bool {
+    let is = |k: &str, v: &str| kv.get(k).is_some_and(|x| x.eq_ignore_ascii_case(v));
+    kv.get("Type").is_some_and(|t| t == "Application") && (kv.get("Exec").is_some_and(|e| !e.is_empty()) || is("DBusActivatable", "true"))
+}
+
+/// The program in a desktop file's command, without the quotes it may need.
+pub fn first_word(exec: &str) -> Option<String> {
+    let exec = exec.trim();
+    let Some(quoted) = exec.strip_prefix('"') else { return exec.split_whitespace().next().map(str::to_string) };
+    // Inside quotes a backslash is written twice in the file, and keeps the next one.
+    let quoted = quoted.replace("\\\\", "\\");
+    let mut out = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next().filter(|c| *c != '"') {
+        out.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    Some(out).filter(|w| !w.is_empty())
 }
 
 /// The user's language as desktop files write it.
@@ -721,7 +746,8 @@ fn unescaped(text: &str) -> String {
 fn known_as(path: &Path, exec: Option<&str>) -> Vec<String> {
     const STARTERS: &[&str] = &["env", "sh", "bash", "flatpak", "snap", "gtk-launch", "gapplication", "xdg-open", "pkexec", "steam", "wine"];
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let program = exec.and_then(|e| e.split_whitespace().next()).and_then(|p| p.trim_matches('"').rsplit('/').next()).filter(|p| !STARTERS.contains(p) && !runs_others(p));
+    let first = exec.and_then(first_word);
+    let program = first.as_deref().and_then(|p| p.rsplit('/').next()).filter(|p| !STARTERS.contains(p) && !runs_others(p));
     [stem.rsplit('.').next().map(str::to_string), program.map(str::to_string)].into_iter().flatten().collect()
 }
 
@@ -729,7 +755,7 @@ fn known_as(path: &Path, exec: Option<&str>) -> Vec<String> {
 /// in menus. `locale` like "pt_BR" picks Name[pt_BR], else Name[pt].
 pub fn parse_desktop(text: &str, locale: Option<&str>) -> Option<(String, Option<String>, Option<String>)> {
     let kv = desktop_keys(text);
-    if kv.get("Type").map(String::as_str) != Some("Application") {
+    if !runs(&kv) {
         return None;
     }
     let yes = |k: &str| kv.get(k).is_some_and(|v| v.eq_ignore_ascii_case("true"));
@@ -836,16 +862,16 @@ pub fn icon_png(icon: &str) -> Option<Vec<u8>> {
         for t in themes {
             for s in sizes {
                 let f = d.join("icons").join(t).join(s).join("apps").join(format!("{icon}.png"));
-                if let Ok(b) = std::fs::read(&f) {
+                if let Some(b) = picture(&f) {
                     return Some(b);
                 }
             }
         }
-        if let Ok(b) = std::fs::read(d.join("pixmaps").join(format!("{icon}.png"))) {
+        if let Some(b) = picture(&d.join("pixmaps").join(format!("{icon}.png"))) {
             return Some(b);
         }
     }
-    std::fs::read(format!("/usr/share/pixmaps/{icon}.png")).ok()
+    picture(Path::new(&format!("/usr/share/pixmaps/{icon}.png")))
 }
 
 /// Open a .desktop file the way the app menu does.
@@ -914,6 +940,9 @@ mod tests {
         let d = "/tmp/.mount_AruXyz";
         assert_eq!(without_appdir("LD_LIBRARY_PATH", "/tmp/.mount_AruXyz/usr/lib/:/tmp/.mount_AruXyz/lib/:", d), None);
         assert_eq!(without_appdir("PATH", "/tmp/.mount_AruXyz/usr/bin:/usr/bin:/bin", d).as_deref(), Some("/usr/bin:/bin"));
+        assert_eq!(without_appdir("PATH", "/app/bin:/app2/bin:/usr/bin", "/app").as_deref(), Some("/app2/bin:/usr/bin"));
+        assert_eq!(without_appdir("OTHER", "https://example.org/app::name", "/app").as_deref(), Some("https://example.org/app::name"));
+        assert_eq!(without_appdir("MANPATH", "/app/man:/local:", "/app").as_deref(), Some("/local:"));
         assert_eq!(without_appdir("PYTHONHOME", "/tmp/.mount_AruXyz/usr/", d), None);
         assert_eq!(without_appdir("GTK_THEME", "Adwaita:dark", d), None);
         assert_eq!(without_appdir("LANG", "en_IN.UTF-8", d).as_deref(), Some("en_IN.UTF-8"));
@@ -947,7 +976,7 @@ mod tests {
         assert!(!shown_on("KDE", Some("GNOME;"), None) && !shown_on("KDE", None, Some("kde;")));
         assert!(shown_on("i3", None, Some("KDE;")) && shown_on("", None, Some("GNOME;")));
         assert!(!shown_on("", Some("GNOME;"), None), "nobody says this is GNOME");
-        let t = "[Desktop Entry]\nType=Application\nName=X\nName[pt]=P\nName[pt_BR]=B\n";
+        let t = "[Desktop Entry]\nType=Application\nExec=x\nName=X\nName[pt]=P\nName[pt_BR]=B\n";
         assert_eq!(parse_desktop(t, Some("pt_BR")).unwrap().0, "B");
         assert_eq!(parse_desktop(t, Some("pt_PT")).unwrap().0, "P");
         assert_eq!(parse_desktop(&format!("{t}TryExec=not-a-program-here\n"), None), None);
@@ -958,7 +987,7 @@ mod tests {
     fn names_as_people_read_them() {
         assert_eq!(locale_names("ca_ES.UTF-8@valencia"), ["ca_ES@valencia", "ca_ES", "ca@valencia", "ca"]);
         assert_eq!(locale_names("de"), ["de"]);
-        let t = "[Desktop Entry]\nType = Application\nName=Tom\\sand\\\\Jo\nName[sr]=\u{441}\nName[sr@latin]=s\n";
+        let t = "[Desktop Entry]\nType = Application\nExec=x\nName=Tom\\sand\\\\Jo\nName[sr]=\u{441}\nName[sr@latin]=s\n";
         assert_eq!(parse_desktop(t, None).unwrap().0, "Tom and\\Jo");
         assert_eq!(parse_desktop(t, Some("sr_RS@latin")).unwrap().0, "s");
         assert_eq!(parse_desktop(t, Some("sr_RS.UTF-8")).unwrap().0, "\u{441}");
@@ -997,5 +1026,19 @@ mod tests {
     #[test]
     fn reads_gdbus_numbers() {
         assert_eq!(parse_gdbus_u64("(uint64 5321,)\n"), Some(5321));
+    }
+
+    #[test]
+    fn entries_that_start_something() {
+        let entry = |more: &str| format!("[Desktop Entry]\nType=Application\nName=Demo\n{more}\n");
+        assert_eq!(parse_desktop(&entry(""), None), None);
+        assert!(parse_desktop(&entry("DBusActivatable=true"), None).is_some());
+        // A translation left empty doesn't take the app away.
+        assert_eq!(parse_desktop(&entry("Exec=demo\nName[de]="), Some("de_DE.UTF-8")).unwrap().0, "Demo");
+        assert!(!runs(&desktop_keys("")) && !runs(&desktop_keys("[Desktop Entry]\nType=Link\nURL=https://example.org")));
+        assert_eq!(first_word(r#""/opt/My App/editor" -f"#).as_deref(), Some("/opt/My App/editor"));
+        assert_eq!(first_word(r#""/opt/5\\$ \\"x\\"/run""#).as_deref(), Some(r#"/opt/5$ "x"/run"#));
+        assert_eq!(first_word("firefox %u").as_deref(), Some("firefox"));
+        assert_eq!(first_word(" "), None);
     }
 }

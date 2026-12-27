@@ -354,7 +354,7 @@ mod imp {
     use super::*;
     use std::path::PathBuf;
 
-    use crate::system::linux::{desktop_keys, for_this_desktop, has, locale, name_in};
+    use crate::system::linux::{desktop_keys, first_word, for_this_desktop, has, locale, name_in, runs};
     use std::collections::HashMap;
 
     pub fn user_dir() -> Option<PathBuf> {
@@ -398,6 +398,10 @@ mod imp {
                 // Desktop-only helpers (OnlyShowIn another desktop) aren't startup apps here.
                 let kv = desktop_keys(&text);
                 let value = |k: &str| kv.get(k).map(String::as_str);
+                // Nothing starts from an empty file or a link to a page.
+                if !runs(&kv) {
+                    continue;
+                }
                 if !for_this_desktop(value("OnlyShowIn"), value("NotShowIn")) {
                     continue;
                 }
@@ -412,7 +416,7 @@ mod imp {
                 let command = value("Exec").unwrap_or_default().to_string();
                 out.push(StartupItem {
                     id: file.clone(),
-                    exe: command.split_whitespace().next().map(str::to_string),
+                    exe: first_word(&command),
                     name,
                     command,
                     scope: scope.to_string(),

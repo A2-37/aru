@@ -3,10 +3,12 @@
 //! API keys: the link itself is the secret, so it is kept in Credential
 //! Manager. Recurring events are expanded with the `rrule` crate.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+
+use crate::mycal::{moment, wall};
 
 /// One occurrence of an event, in Unix seconds.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,8 +123,42 @@ struct When {
     all_day: bool,
 }
 
-fn local_ts(n: NaiveDateTime) -> Option<i64> {
-    Local.from_local_datetime(&n).earliest().map(|d| d.timestamp())
+fn local_ts(n: NaiveDateTime) -> i64 {
+    moment(&Local, n)
+}
+
+/// The zone an event keeps its hours in.
+#[derive(Clone, Copy)]
+enum Place {
+    Named(chrono_tz::Tz),
+    Here,
+}
+
+impl Place {
+    fn of(p: &Prop, w: When) -> Place {
+        match zone(p.param("TZID")) {
+            _ if w.all_day => Place::Here,
+            _ if p.value.trim().ends_with('Z') => Place::Named(chrono_tz::UTC),
+            Some(z) => Place::Named(z),
+            None => Place::Here,
+        }
+    }
+    fn wall(self, ts: i64) -> NaiveDateTime {
+        match self {
+            Place::Named(z) => wall(&z, ts),
+            Place::Here => wall(&Local, ts),
+        }
+    }
+    fn ts(self, n: NaiveDateTime) -> i64 {
+        match self {
+            Place::Named(z) => moment(&z, n),
+            Place::Here => moment(&Local, n),
+        }
+    }
+    /// The same number of clock hours later, whatever the clock does between.
+    fn shift(self, ts: i64, secs: i64) -> i64 {
+        self.wall(ts).checked_add_signed(Duration::seconds(secs)).map_or(ts, |n| self.ts(n))
+    }
 }
 
 fn parse_when(p: &Prop) -> Option<When> {
@@ -130,7 +166,7 @@ fn parse_when(p: &Prop) -> Option<When> {
     if p.param("VALUE").is_some_and(|x| x.eq_ignore_ascii_case("DATE")) || v.len() == 8 {
         // get(): a stray non-ASCII byte must not panic the slice.
         let d = NaiveDate::parse_from_str(v.get(..8).unwrap_or(v), "%Y%m%d").ok()?;
-        return Some(When { ts: local_ts(d.and_hms_opt(0, 0, 0)?)?, all_day: true });
+        return Some(When { ts: local_ts(d.and_hms_opt(0, 0, 0)?), all_day: true });
     }
     if let Some(u) = v.strip_suffix('Z') {
         let n = NaiveDateTime::parse_from_str(u, "%Y%m%dT%H%M%S").ok()?;
@@ -138,8 +174,8 @@ fn parse_when(p: &Prop) -> Option<When> {
     }
     let n = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S").ok()?;
     let ts = match zone(p.param("TZID")) {
-        Some(tz) => tz.from_local_datetime(&n).earliest()?.timestamp(),
-        None => local_ts(n)?,
+        Some(tz) => moment(&tz, n),
+        None => local_ts(n),
     };
     Some(When { ts, all_day: false })
 }
@@ -225,114 +261,123 @@ fn events(ics: &str) -> Vec<VEvent> {
     out
 }
 
-/// The DTSTART line rewritten so `rrule` understands it: IANA zones and UTC
-/// stay as they are; dates and unknown zones become floating local times.
-fn rrule_dtstart(p: &Prop, w: When) -> String {
-    let v = p.value.trim();
-    if !w.all_day {
-        if v.ends_with('Z') {
-            return format!("DTSTART:{v}");
-        }
-        if let Some(tz) = zone(p.param("TZID")) {
-            return format!("DTSTART;TZID={}:{v}", tz.name());
-        }
-    }
-    let local = DateTime::from_timestamp(w.ts, 0).unwrap_or_default().with_timezone(&Local);
-    format!("DTSTART:{}", local.format("%Y%m%dT%H%M%S"))
-}
-
-/// RRULE with an UNTIL that matches the DTSTART form `rrule` expects:
-/// UTC (Z) when DTSTART has a zone, floating otherwise.
-fn rrule_line(rule: &str, dtstart_line: &str) -> String {
-    let zoned = dtstart_line.contains("TZID=") || dtstart_line.ends_with('Z');
+/// The rule with its UNTIL written as the event's own clock time.
+fn rrule_line(rule: &str, place: Place) -> String {
     let parts: Vec<String> = rule
         .split(';')
         .map(|kv| {
             let Some(until) = kv.strip_prefix("UNTIL=") else { return kv.to_string() };
-            let ts = if until.len() == 8 {
+            let wall = if until.len() == 8 {
                 // A date: the whole day counts.
-                NaiveDate::parse_from_str(until, "%Y%m%d").ok().and_then(|d| local_ts(d.and_hms_opt(23, 59, 59)?))
+                NaiveDate::parse_from_str(until, "%Y%m%d").ok().and_then(|d| Some(place.wall(local_ts(d.and_hms_opt(23, 59, 59)?))))
             } else if let Some(u) = until.strip_suffix('Z') {
-                NaiveDateTime::parse_from_str(u, "%Y%m%dT%H%M%S").ok().map(|n| Utc.from_utc_datetime(&n).timestamp())
+                NaiveDateTime::parse_from_str(u, "%Y%m%dT%H%M%S").ok().map(|n| place.wall(n.and_utc().timestamp()))
             } else {
-                NaiveDateTime::parse_from_str(until, "%Y%m%dT%H%M%S").ok().and_then(local_ts)
+                NaiveDateTime::parse_from_str(until, "%Y%m%dT%H%M%S").ok().map(|n| place.wall(local_ts(n)))
             };
-            let Some(ts) = ts else { return kv.to_string() };
-            let dt = DateTime::from_timestamp(ts, 0).unwrap_or_default();
-            if zoned {
-                format!("UNTIL={}", dt.format("%Y%m%dT%H%M%SZ"))
-            } else {
-                format!("UNTIL={}", dt.with_timezone(&Local).format("%Y%m%dT%H%M%S"))
-            }
+            wall.map_or(kv.to_string(), |n| format!("UNTIL={}", n.format("%Y%m%dT%H%M%SZ")))
         })
         .collect();
     format!("RRULE:{}", parts.join(";"))
 }
 
-fn expand(dtstart_line: &str, rules: &[String], from: i64, to: i64, dur: i64) -> Vec<i64> {
-    let mut spec = dtstart_line.to_string();
+/// The most times one event is listed for one question: a whole week of an
+/// event every minute fits, and a feed can't fill the memory.
+const MOST: u16 = 12_000;
+
+/// The starts a series has between two moments. The rules run on the event's
+/// own clock, and only the answers are turned into moments: a start the clock
+/// skips or shows twice would otherwise lose the whole series.
+fn expand(start: NaiveDateTime, place: Place, rules: &[String], from: i64, to: i64) -> Vec<i64> {
+    let mut spec = format!("DTSTART:{}", start.format("%Y%m%dT%H%M%SZ"));
     for r in rules {
         spec.push('\n');
-        spec.push_str(&rrule_line(r, dtstart_line));
+        spec.push_str(&rrule_line(r, place));
     }
     let Ok(set) = rrule::RRuleSet::from_str(&spec) else { return vec![] };
-    let tz = rrule::Tz::UTC;
-    let (Some(a), Some(b)) = (
-        tz.timestamp_opt(from - dur.max(0) - 1, 0).single(),
-        tz.timestamp_opt(to, 0).single(),
-    ) else {
-        return vec![];
-    };
-    set.after(a).before(b).all(1000).dates.into_iter().map(|d| d.timestamp()).collect()
+    let edge = |ts: i64, h: i64| place.wall(ts).checked_add_signed(Duration::hours(h)).map(|n| rrule::Tz::UTC.from_utc_datetime(&n));
+    // Two hours of room for clock changes; the caller looks at each one again.
+    let (Some(a), Some(b)) = (edge(from, -2), edge(to, 2)) else { return vec![] };
+    set.after(a).before(b).all(MOST).dates.into_iter().map(|d| place.ts(d.naive_utc())).collect()
 }
+
+/// How long an event lasts.
+#[derive(Clone, Copy)]
+enum Length {
+    Seconds(i64),
+    /// Until the same clock time so much later: whole days can have 23 hours.
+    Clock(i64),
+}
+
+impl Length {
+    fn end(self, start: i64) -> i64 {
+        match self {
+            Length::Seconds(n) => start + n,
+            Length::Clock(n) => Place::Here.shift(start, n),
+        }
+    }
+    fn about(self) -> i64 {
+        match self {
+            Length::Seconds(n) | Length::Clock(n) => n,
+        }
+    }
+}
+
+fn length(e: &VEvent, start: When) -> Length {
+    let end = e.get("DTEND").and_then(parse_when).map(|w| w.ts);
+    let given = e.get("DURATION").and_then(|d| parse_duration(&d.value)).filter(|d| *d > 0);
+    if start.all_day {
+        let days = end.filter(|x| *x > start.ts).map(|x| (wall(&Local, x) - wall(&Local, start.ts)).num_seconds());
+        return Length::Clock(days.or(given).unwrap_or(86_400));
+    }
+    // Without an end it's a moment, like a reminder, not an hour.
+    Length::Seconds(end.filter(|x| *x > start.ts).map(|x| x - start.ts).or(given).unwrap_or(0))
+}
+
+/// A list of times (RDATE, EXDATE). A period also says how long it lasts.
+fn times<'a>(e: &'a VEvent, name: &str) -> impl Iterator<Item = (i64, Option<i64>)> + 'a {
+    e.all(name).flat_map(|p| {
+        let at = move |v: &str| parse_when(&Prop { value: v.to_string(), ..p.clone() }).map(|w| w.ts);
+        p.value.split(',').filter_map(move |v| {
+            let Some((start, end)) = v.split_once('/') else { return Some((at(v)?, None)) };
+            let start = at(start)?;
+            let lasts = parse_duration(end).or_else(|| Some(at(end)? - start));
+            Some((start, lasts.filter(|d| *d > 0)))
+        })
+    })
+}
+
+/// A "this and future" change: its lines, its start and how far that moves the rest.
+type Change<'a> = (&'a VEvent, Option<(When, i64)>);
 
 /// Every occurrence that overlaps [from, to).
 pub fn occurrences(ics: &str, from: i64, to: i64) -> Vec<Occurrence> {
     let evs = events(ics);
-    // Instances that were moved or edited one-off are listed separately
-    // with a RECURRENCE-ID; skip them in the series.
+    // Instances that were moved or edited are listed separately with a
+    // RECURRENCE-ID; skip them in the series. One marked "this and future"
+    // also changes everything after it.
     let mut overridden: HashMap<String, HashSet<i64>> = HashMap::new();
+    let mut onwards: HashMap<String, BTreeMap<i64, &VEvent>> = HashMap::new();
     for e in &evs {
-        if let Some(w) = e.get("RECURRENCE-ID").and_then(parse_when) {
-            overridden.entry(e.text("UID")).or_default().insert(w.ts);
+        let Some(p) = e.get("RECURRENCE-ID") else { continue };
+        let Some(w) = parse_when(p) else { continue };
+        overridden.entry(e.text("UID")).or_default().insert(w.ts);
+        if p.param("RANGE").is_some_and(|r| r.eq_ignore_ascii_case("THISANDFUTURE")) {
+            onwards.entry(e.text("UID")).or_default().insert(w.ts, e);
         }
     }
+    let cancelled = |e: &VEvent| e.get("STATUS").is_some_and(|s| s.value.trim().eq_ignore_ascii_case("CANCELLED"));
     let mut out = vec![];
     for e in &evs {
-        if e.get("STATUS").is_some_and(|s| s.value.trim().eq_ignore_ascii_case("CANCELLED")) {
+        if cancelled(e) {
             continue;
         }
         let Some(sp) = e.get("DTSTART") else { continue };
         let Some(start) = parse_when(sp) else { continue };
-        let dur = match (e.get("DTEND").and_then(parse_when), e.get("DURATION").and_then(|d| parse_duration(&d.value))) {
-            (Some(end), _) if end.ts > start.ts => end.ts - start.ts,
-            (_, Some(d)) if d > 0 => d,
-            _ if start.all_day => 86_400,
-            _ => 3_600,
-        };
         let uid = e.text("UID");
-        let rules: Vec<String> = e.all("RRULE").map(|p| p.value.trim().to_string()).collect();
-        let starts: Vec<i64> = if rules.is_empty() || e.get("RECURRENCE-ID").is_some() {
-            vec![start.ts]
-        } else {
-            let exdates: HashSet<i64> = e
-                .all("EXDATE")
-                .flat_map(|p| {
-                    p.value
-                        .split(',')
-                        .filter_map(|v| parse_when(&Prop { value: v.to_string(), ..p.clone() }))
-                        .map(|w| w.ts)
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            let skip = overridden.get(&uid);
-            expand(&rrule_dtstart(sp, start), &rules, from, to, dur)
-                .into_iter()
-                .filter(|t| !exdates.contains(t) && !skip.is_some_and(|s| s.contains(t)))
-                .collect()
-        };
-        for s in starts {
-            if s < to && s + dur > from {
+        let mut add = |e: &VEvent, s: i64, all_day: bool, len: Length| {
+            let end = len.end(s);
+            if s < to && (end > from || (end == s && s >= from)) {
                 out.push(Occurrence {
                     uid: uid.clone(),
                     title: Some(e.text("SUMMARY")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "(no title)".into()),
@@ -340,9 +385,50 @@ pub fn occurrences(ics: &str, from: i64, to: i64) -> Vec<Occurrence> {
                     description: e.text("DESCRIPTION"),
                     link: e.text("URL"),
                     start: s,
-                    end: s + dur,
-                    all_day: start.all_day,
+                    end,
+                    all_day,
                 });
+            }
+        };
+        let len = length(e, start);
+        if e.get("RECURRENCE-ID").is_some() {
+            add(e, start.ts, start.all_day, len);
+            continue;
+        }
+        let place = Place::of(sp, start);
+        // From each "this and future" change: how far it moves the start.
+        let later: BTreeMap<i64, Change> = onwards
+            .get(&uid)
+            .into_iter()
+            .flatten()
+            .map(|(at, c)| {
+                let new = c.get("DTSTART").and_then(parse_when);
+                (*at, (*c, new.map(|w| (w, (place.wall(w.ts) - place.wall(*at)).num_seconds()))))
+            })
+            .collect();
+        // Look far enough around the range for what a change moves into it.
+        let moved = later.values().filter_map(|(_, m)| m.map(|(_, by)| by.abs())).max().unwrap_or(0);
+        let longest = later.values().filter_map(|(c, m)| Some(length(c, (*m)?.0).about())).max().unwrap_or(0).max(len.about());
+        let rules: Vec<String> = e.all("RRULE").map(|p| p.value.trim().to_string()).collect();
+        let mut starts: BTreeMap<i64, Option<i64>> = if rules.is_empty() {
+            BTreeMap::from([(start.ts, None)])
+        } else {
+            let found = expand(place.wall(start.ts), place, &rules, from.saturating_sub(longest + moved), to.saturating_add(moved));
+            found.into_iter().map(|t| (t, None)).collect()
+        };
+        starts.extend(times(e, "RDATE"));
+        for (t, _) in times(e, "EXDATE") {
+            starts.remove(&t);
+        }
+        let skip = overridden.get(&uid);
+        for (t, lasts) in starts {
+            if skip.is_some_and(|s| s.contains(&t)) {
+                continue;
+            }
+            match later.range(..=t).next_back() {
+                Some((_, (c, _))) if cancelled(c) => {}
+                Some((_, (c, Some((w, by))))) => add(c, place.shift(t, *by), w.all_day, length(c, *w)),
+                _ => add(e, t, start.all_day, lasts.map_or(len, Length::Seconds)),
             }
         }
     }
@@ -395,6 +481,7 @@ pub fn looks_like_ics(body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::DateTime;
 
     #[test]
     fn repeating_days_and_local_times_stay_put() {
@@ -503,6 +590,65 @@ mod tests {
         assert_eq!(o.len(), 2);
         assert_eq!(o[0].start, utc(2026, 3, 7, 14, 0));
         assert_eq!(o[1].start, utc(2026, 3, 8, 13, 0));
+    }
+
+    /// One event with the given lines: the hours (UTC) it starts and how long it lasts.
+    fn found(lines: &str) -> Vec<(String, i64)> {
+        let ics = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:t\n{lines}\nEND:VEVENT\nEND:VCALENDAR\n");
+        occurrences(&ics, utc(2026, 1, 1, 0, 0), utc(2027, 1, 1, 0, 0))
+            .into_iter()
+            .map(|o| (DateTime::from_timestamp(o.start, 0).unwrap().format("%m-%d %H:%M").to_string(), (o.end - o.start) / 60))
+            .collect()
+    }
+
+    fn want(v: &[(&str, i64)]) -> Vec<(String, i64)> {
+        v.iter().map(|(s, m)| (s.to_string(), *m)).collect()
+    }
+
+    #[test]
+    fn extra_and_excluded_dates_without_a_rule() {
+        let hour = "DTSTART:20260101T090000Z\nDURATION:PT1H";
+        assert_eq!(
+            found(&format!("{hour}\nRDATE:20260103T090000Z,20260104T090000Z\nRDATE;VALUE=PERIOD:20260105T090000Z/PT3H,20260106T090000Z/20260106T093000Z")),
+            want(&[("01-01 09:00", 60), ("01-03 09:00", 60), ("01-04 09:00", 60), ("01-05 09:00", 180), ("01-06 09:00", 30)])
+        );
+        assert_eq!(found(&format!("{hour}\nEXDATE:20260101T090000Z")), vec![]);
+        assert_eq!(found(&format!("{hour}\nRRULE:FREQ=DAILY;COUNT=2\nRDATE:20260102T090000Z,20260109T090000Z")).len(), 3);
+    }
+
+    #[test]
+    fn a_moment_without_an_end_takes_no_time() {
+        assert_eq!(found("DTSTART:20260101T000000Z"), want(&[("01-01 00:00", 0)]));
+        let ics = "BEGIN:VEVENT\nUID:t\nDTSTART:20260101T090000Z\nEND:VEVENT\n";
+        assert!(occurrences(ics, utc(2026, 1, 1, 9, 1), utc(2026, 1, 2, 0, 0)).is_empty());
+    }
+
+    #[test]
+    fn every_minute_for_a_day_is_all_there() {
+        let all = found("DTSTART:20260101T090000Z\nRRULE:FREQ=MINUTELY;COUNT=1002");
+        assert_eq!((all.len(), all[1001].0.as_str()), (1002, "01-02 01:41"));
+    }
+
+    #[test]
+    fn this_and_future_changes_the_rest() {
+        let series = "DTSTART:20260101T090000Z\nDURATION:PT1H\nRRULE:FREQ=DAILY;COUNT=4\nEND:VEVENT\nBEGIN:VEVENT\nUID:t\nRECURRENCE-ID;RANGE=THISANDFUTURE:20260102T090000Z\nDTSTART:20260102T120000Z";
+        assert_eq!(
+            found(&format!("{series}\nDURATION:PT2H")),
+            want(&[("01-01 09:00", 60), ("01-02 12:00", 120), ("01-03 12:00", 120), ("01-04 12:00", 120)])
+        );
+        assert_eq!(found(&format!("{series}\nSTATUS:CANCELLED")), want(&[("01-01 09:00", 60)]));
+    }
+
+    #[test]
+    fn times_the_clock_skips_or_shows_twice() {
+        let ny = "DURATION:PT5M\nDTSTART;TZID=America/New_York";
+        assert_eq!(found(&format!("{ny}:20260308T023000")), want(&[("03-08 07:30", 5)]));
+        assert_eq!(
+            found(&format!("{ny}:20260307T023000\nRRULE:FREQ=DAILY;COUNT=3")),
+            want(&[("03-07 07:30", 5), ("03-08 07:30", 5), ("03-09 06:30", 5)])
+        );
+        // A series that starts in the hour that comes twice used to vanish.
+        assert_eq!(found(&format!("{ny}:20261101T013000\nRRULE:FREQ=DAILY;COUNT=2")), want(&[("11-01 05:30", 5), ("11-02 06:30", 5)]));
     }
 
     #[test]

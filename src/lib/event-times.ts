@@ -25,6 +25,8 @@ export function eventWhen(e: Pick<CalEvent, "start" | "end" | "all_day">): strin
     const last = Math.max(start, end - 1);
     return startOfDay(last) === startOfDay(start) ? dayLong(start) : `${dayShort(start)} – ${dayShort(last)}`;
   }
+  // A reminder without an end.
+  if (end <= start) return `${dayLong(start)} · ${time(start)}`;
   const length = lengthText(e.end - e.start);
   if (startOfDay(end) === startOfDay(start)) return `${dayLong(start)} · ${time(start)} – ${time(end)} · ${length}`;
   return `${dayShort(start)}, ${time(start)} – ${dayShort(end)}, ${time(end)} · ${length}`;

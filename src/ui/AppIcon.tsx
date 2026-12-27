@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 
-/** An app keeps its icon while Aru runs, so each is asked for once. */
+/** An app keeps its icon while Aru runs, so each is asked for once. One
+ *  without an icon is asked again next time: it may have one by then. */
 const icons = new Map<string, Promise<string | null>>();
 const iconOf = (id: string) => {
   let p = icons.get(id);
-  if (!p) icons.set(id, (p = api.launcherIcon(id).catch(() => null)));
+  if (!p) {
+    icons.set(id, (p = api.launcherIcon(id).catch(() => null)));
+    void p.then((icon) => icon ?? icons.delete(id));
+  }
   return p;
 };
 
