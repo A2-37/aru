@@ -23,6 +23,9 @@ const ONE_LINE_PX = 33;
 /** From this there's room for the whole time range and the place. */
 const ROOMY_PX = 62;
 
+/** An event is never drawn shorter than this (seconds). */
+const LEAST_S = 15 * 60;
+
 /** Side-by-side lanes for overlapping events within one day. */
 function lanes(evs: CalEvent[]) {
   const out = new Map<CalEvent, { lane: number; of: number }>();
@@ -35,7 +38,8 @@ function lanes(evs: CalEvent[]) {
     for (const e of group) {
       let i = ends.findIndex((end) => end <= e.start);
       if (i < 0) i = ends.push(0) - 1;
-      ends[i] = e.end;
+      // Drawn at least this tall, so a moment without an end still needs room.
+      ends[i] = Math.max(e.end, e.start + LEAST_S);
       lane.set(e, i);
     }
     for (const e of group) out.set(e, { lane: lane.get(e)!, of: ends.length });
@@ -44,7 +48,7 @@ function lanes(evs: CalEvent[]) {
   for (const e of sorted) {
     if (group.length && e.start >= groupEnd) flush();
     group.push(e);
-    groupEnd = Math.max(groupEnd, e.end);
+    groupEnd = Math.max(groupEnd, e.end, e.start + LEAST_S);
   }
   flush();
   return out;
