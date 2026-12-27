@@ -15,17 +15,18 @@ import path from "node:path";
 import { standInAru } from "./aru.mjs";
 
 const [hooksFile, lab, answer] = process.argv.slice(2);
-const windows = process.platform === "win32";
 const home = path.join(lab, "agy-home");
 const proj = path.join(lab, "proj");
 const cli = path.join(home, ".gemini", "antigravity-cli");
-const [made, written] = ["made.txt", "written.txt"].map((f) => path.join(proj, f));
+const [made, written] = ["made", "written.txt"].map((f) => path.join(proj, f));
 fs.rmSync(lab, { recursive: true, force: true });
 for (const d of [path.join(cli, "cache"), path.join(home, ".gemini", "config"), proj]) fs.mkdirSync(d, { recursive: true });
 fs.copyFileSync(hooksFile, path.join(home, ".gemini", "config", "hooks.json"));
 fs.writeFileSync(path.join(cli, "cache", "onboarding.json"), JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true }));
-const command = windows ? "New-Item -ItemType File -Force made.txt" : "touch made.txt";
-const allow = answer === "rule" ? [`command(${command.split(" ")[0]})`] : [];
+// The same in every shell. A rule for a PowerShell command such as New-Item
+// doesn't stop Antigravity 1.6.4 asking on Windows; one for a program does.
+const command = "git init -q made";
+const allow = answer === "rule" ? ["command(git init)"] : [];
 fs.writeFileSync(path.join(cli, "settings.json"), JSON.stringify({ modelProvider: "gemini", trustedWorkspaces: [proj], permissions: { allow } }));
 
 process.env.HOME = process.env.USERPROFILE = home;
