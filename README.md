@@ -90,21 +90,32 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 <!-- The same list is on tryaru.app/roadmap/: change both. -->
 
-What's coming to Aru. No dates, and plans can change.
+**The plan can change.** This is a plan, not a promise. Features can move to another version, change or be dropped, and there are no dates.
 
-**Now**
-- **Easier Google sign-in.** Fewer steps to connect Gmail.
-- **Answer Antigravity from the notch.** Allow or Deny, if Antigravity lets Aru do it.
-- **More Mac and Linux fixes.**
+### 0.3.39 · Out now
 
-**Next**
+- **Kilo Code in Agents.** See its sessions on the notch, and Allow or Deny what it asks.
+- **Over 100 fixes.** Mostly for Mac and Linux: window tools, sound, Bluetooth, app names and icons.
+
+### 0.3.40 · Next
+
+- **One button for Google.** Sign in to Gmail from the notch or Settings. Each account takes about a minute to set up, then it's one click.
+- **Star and Share buttons.** At the top of the notch, for telling a friend about Aru.
+- **44 more fixes.** For Mac and Linux: repeating events, clock changes and app search.
+
+### 0.3.41 · After that
+
+- **Answer Antigravity from the notch.** Allow or Deny what it asks, as with Claude Code and Codex.
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
 - **Faster Money setup.** The first sync takes minutes, not hours.
 
-**Ideas, not started** ([want to build one?](https://github.com/aryamthecodebreaker/aru/issues?q=is%3Aopen+label%3A%22good+first+issue%22%2C%22help+wanted%22))
+### Ideas · No version yet
+
 - **More tools on Mac.** [Snippets](https://github.com/aryamthecodebreaker/aru/issues/115), [pin a window on top](https://github.com/aryamthecodebreaker/aru/issues/114), [monitor brightness](https://github.com/aryamthecodebreaker/aru/issues/113).
 - **Birthdays.** [Events that repeat every year](https://github.com/aryamthecodebreaker/aru/issues/100).
 - **Your own Pomodoro.** [Pick the focus and break lengths](https://github.com/aryamthecodebreaker/aru/issues/106).
+
+Not started. [Want to build one?](https://github.com/aryamthecodebreaker/aru/issues?q=is%3Aopen+label%3A%22good+first+issue%22%2C%22help+wanted%22)
 
 Missing something? [Ask for it](https://github.com/aryamthecodebreaker/aru/issues).
 
