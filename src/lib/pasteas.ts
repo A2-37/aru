@@ -3,13 +3,14 @@
 
 export type PasteAs = { id: string; label: string; group: "Text" | "Case" | "Lines" | "Code"; run: (s: string) => string };
 
+/** Marks (vowel signs, accents) belong to the letter before them, and an
+ *  invisible joiner to the letters around it. */
 const words = (s: string) =>
   s
-    .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2")
+    .replace(/([\p{Ll}\p{N}]\p{M}*)(\p{Lu})/gu, "$1 $2")
     // XMLHttp is XML Http, but PDFs and IDs are one word.
-    .replace(/(\p{Lu}+)(\p{Lu}(?!s(?!\p{Ll}))\p{Ll})/gu, "$1 $2")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
+    .replace(/((?:\p{Lu}\p{M}*)+)(\p{Lu}\p{M}*(?!s(?!\p{Ll}))\p{Ll})/gu, "$1 $2")
+    .match(/[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}]|[\u200c\u200d](?=\p{L}))*/gu) ?? [];
 
 /** First letter big, the rest small. By code point: some letters take two units. */
 const capital = (w: string) => {

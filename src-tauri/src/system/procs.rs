@@ -153,15 +153,25 @@ pub fn is_helper(name: &str) -> bool {
 /// Where processes of one program meet: a Mac app bundle (so "Google Chrome
 /// Helper (Renderer)" counts as Chrome), the executable path, or the name.
 pub fn group_key(name: &str, exe: Option<&str>) -> String {
-    match exe {
-        Some(e) if !e.is_empty() => {
-            if let Some(i) = e.find(".app/") {
-                return e[..i + 4].to_string();
-            }
-            e.to_ascii_lowercase()
-        }
-        _ => name.to_ascii_lowercase(),
+    key_on(name, exe, cfg!(target_os = "linux"))
+}
+
+/// On Linux a folder may end in ".app" without being one, and capitals make
+/// another file.
+fn key_on(name: &str, exe: Option<&str>, linux: bool) -> String {
+    match exe.filter(|e| !e.is_empty()) {
+        Some(e) if linux => e.to_string(),
+        Some(e) => match e.find(".app/") {
+            Some(i) => e[..i + 4].to_string(),
+            None => e.to_ascii_lowercase(),
+        },
+        None => name.to_ascii_lowercase(),
     }
+}
+
+/// A Mac app's folder.
+fn is_bundle(key: &str) -> bool {
+    !cfg!(target_os = "linux") && key.ends_with(".app")
 }
 
 /// Linux cuts process names at 15 letters ("xdg-desktop-por"); the program's
@@ -173,15 +183,20 @@ fn full_name<'a>(name: &'a str, exe: Option<&'a str>) -> &'a str {
 
 /// "Google Chrome.app" -> "Google Chrome", "chrome.exe" -> "chrome".
 pub fn plain_name(key: &str, name: &str) -> String {
-    if key.ends_with(".app") {
-        let base = key.rsplit('/').next().unwrap_or(key);
-        return base.trim_end_matches(".app").to_string();
+    if is_bundle(key) {
+        return bundle_name(key).to_string();
     }
     let n = name
         .strip_suffix(".exe")
         .or_else(|| name.strip_suffix(".EXE"))
         .unwrap_or(name);
     n.to_string()
+}
+
+/// Only the last ".app" is the bundle's: "Test.app.app" is "Test.app".
+fn bundle_name(key: &str) -> &str {
+    let base = key.rsplit('/').next().unwrap_or(key);
+    base.strip_suffix(".app").unwrap_or(base)
 }
 
 pub fn snapshot() -> Snapshot {
@@ -256,7 +271,7 @@ pub fn snapshot() -> Snapshot {
         let g = groups.entry(key.clone()).or_insert_with(|| Group {
             name: if kernel { "Linux kernel".into() } else { plain_name(&key, full_name(oname, oexe.as_deref())) },
             exe: oexe.clone().map(|e| {
-                if key.ends_with(".app") {
+                if is_bundle(&key) {
                     key.clone()
                 } else {
                     e
@@ -544,18 +559,21 @@ mod tests {
 
     #[test]
     fn groups_by_bundle_or_exe() {
-        let k = group_key("Google Chrome Helper (Renderer)", Some("/Applications/Google Chrome.app/Contents/Frameworks/x/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"));
+        let k = key_on("Google Chrome Helper (Renderer)", Some("/Applications/Google Chrome.app/Contents/Frameworks/x/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"), false);
         assert_eq!(k, "/Applications/Google Chrome.app");
-        assert_eq!(
-            plain_name(&k, "Google Chrome Helper (Renderer)"),
-            "Google Chrome"
-        );
-        let k = group_key(
+        assert_eq!(bundle_name(&k), "Google Chrome");
+        assert_eq!(bundle_name("/Applications/Test.app.app"), "Test.app");
+        let k = key_on(
             "chrome.exe",
             Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            false,
         );
         assert_eq!(k, r"c:\program files\google\chrome\application\chrome.exe");
         assert_eq!(plain_name(&k, "chrome.exe"), "chrome");
+        // Linux tells files apart by capitals, and a folder there can end in ".app".
+        for path in ["/opt/Foo/bin/edit", "/srv/domain.app/browser"] {
+            assert_eq!(key_on("edit", Some(path), true), path);
+        }
         assert_eq!(group_key("System", None), "system");
     }
 

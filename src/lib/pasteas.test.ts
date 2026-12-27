@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { pasteAs } from "./pasteas";
 
 describe("paste as", () => {
+  it("keeps vowel signs and accents with their letters", () => {
+    expect(pasteAs("snake", "नमस्ते दुनिया")).toBe("नमस्ते_दुनिया");
+    expect(pasteAs("camel", "cafe\u0301 ouvert ❤️")).toBe("cafe\u0301Ouvert");
+    expect(pasteAs("kebab", "cafe\u0301Bar XMLHttp")).toBe("cafe\u0301-bar-xml-http");
+  });
   it("cleans text", () => {
     expect(pasteAs("plain", "  hi ​ there  \nnext\t \n")).toBe("hi  there\nnext");
     expect(pasteAs("plain", "a\u200bb\ufeffc")).toBe("abc");

@@ -56,6 +56,14 @@ fn model(id: &str) -> Option<&str> {
     id.strip_prefix(r"\\?\DISPLAY#")?.split('#').next().filter(|m| !m.is_empty())
 }
 
+/// The id without the number `number_twins` gave it.
+fn untwinned(id: &str) -> &str {
+    match id.rsplit_once('#') {
+        Some((base, n)) if !id.starts_with(r"\\?\") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => id,
+    }
+}
+
 /// The screen to hang on: `want` is the setting, `at` the pointer and `last`
 /// the id of the screen the notch is on now. None only with no screens.
 pub fn choose<'a>(screens: &'a [Screen], want: &str, at: Option<(i32, i32)>, last: Option<&str>) -> Option<&'a Screen> {
@@ -66,9 +74,10 @@ pub fn choose<'a>(screens: &'a [Screen], want: &str, at: Option<(i32, i32)>, las
         MOUSE => at.and_then(|(x, y)| screens.iter().find(|s| s.contains(x, y))).or_else(|| last.and_then(by_id)),
         id => by_id(id).or_else(|| {
             // The same monitor in another socket or dock has a new id. Take
-            // it if it's the only one of that model.
-            let m = model(id)?;
-            let mut same = screens.iter().filter(|s| model(&s.id) == Some(m));
+            // it if it's the only one of that model. And of two that read the
+            // same, the one left is "the first" once the other is unplugged.
+            let m = model(id);
+            let mut same = screens.iter().filter(|s| if m.is_some() { model(&s.id) == m } else { untwinned(&s.id) == untwinned(id) });
             same.next().filter(|_| same.next().is_none())
         }),
     };
@@ -347,6 +356,17 @@ mod tests {
         let s = two();
         assert_eq!(choose(&s[..1], "desk", None, Some("desk")).unwrap().id, "laptop");
         assert_eq!(choose(&s, "desk", None, Some("laptop")).unwrap().id, "desk");
+    }
+
+    #[test]
+    fn stays_on_a_twin_when_the_other_is_unplugged() {
+        let mut s = vec![screen("main", true, (0, 0, 100, 100)), screen("ext", false, (100, 0, 100, 100)), screen("ext", false, (200, 0, 100, 100))];
+        number_twins(&mut s);
+        assert_eq!(choose(&s, "ext#2", None, None).unwrap().area.0, 200);
+        let mut left = vec![screen("main", true, (0, 0, 100, 100)), screen("ext", false, (200, 0, 100, 100))];
+        number_twins(&mut left);
+        assert_eq!(choose(&left, "ext#2", None, None).unwrap().area.0, 200);
+        assert_eq!(choose(&left[..1], "ext#2", None, None).unwrap().id, "main");
     }
 
     #[test]

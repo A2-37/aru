@@ -65,17 +65,29 @@ pub fn language() -> Option<String> {
 fn spellings(lang: &str) -> Vec<String> {
     let parts: Vec<&str> = lang.split('-').collect();
     let base = parts[0];
+    let script = parts.get(1).copied().filter(|p| p.len() == 4);
+    let place = parts.iter().skip(1).copied().find(|p| p.len() != 4);
     let mut all = vec![lang.replace('-', "_"), lang.to_string()];
-    match (base, parts.get(1).copied()) {
-        ("zh", Some("Hant")) => {
-            all.extend(parts.get(2).map(|c| format!("zh_{c}")));
-            all.extend(["zh_TW".into(), "zh-Hant".into()]);
+    // "sr-Latn-RS" is written in Latin letters before it's any Serbian.
+    all.extend(script.iter().filter(|_| base != "zh").flat_map(|s| [format!("{base}_{s}"), format!("{base}-{s}")]));
+    match base {
+        "zh" => {
+            // Hong Kong, Macao and Taiwan write the traditional characters.
+            let traditional = script.map_or(matches!(place, Some("HK" | "MO" | "TW")), |s| s == "Hant");
+            if traditional {
+                all.extend(place.map(|c| format!("zh_{c}")));
+                all.extend((place == Some("MO")).then(|| "zh_HK".into()));
+                all.extend(["zh_TW".into(), "zh-Hant".into()]);
+            } else {
+                all.extend(["zh_CN".into(), "zh-Hans".into()]);
+            }
         }
-        ("zh", _) => all.extend(["zh_CN".into(), "zh-Hans".into()]),
-        ("nb", _) => all.push("no".into()),
+        "nb" => all.push("no".into()),
         _ => {}
     }
     all.push(base.to_string());
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|l| seen.insert(l.clone()));
     all
 }
 
@@ -420,6 +432,18 @@ pub fn keep_running_on_quit(app: &tauri::AppHandle) {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn languages_as_apple_writes_them() {
+        let after = |l: &str| spellings(l).split_off(2).join(" ");
+        assert_eq!(after("zh-HK"), "zh_TW zh-Hant zh");
+        assert_eq!(after("zh-Hant-MO"), "zh_MO zh_HK zh_TW zh-Hant zh");
+        assert_eq!(after("zh-Hans-HK"), "zh_CN zh-Hans zh");
+        assert_eq!(after("zh-CN"), "zh-Hans zh");
+        assert_eq!(after("sr-Latn-RS"), "sr_Latn sr-Latn sr");
+        assert_eq!(after("pt-BR"), "pt");
+        assert_eq!(after("nb-NO"), "no nb");
+    }
 
     #[test]
     fn apps_have_icons_and_names_in_other_languages() {
