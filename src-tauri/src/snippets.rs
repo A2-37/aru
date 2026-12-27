@@ -6,9 +6,13 @@
 //! erases the rest with backspaces and types the phrase. The hook is only
 //! installed while snippets are on and at least one is saved, and it ignores
 //! typing in Aru's own windows.
+//!
+//! On a Mac Aru only listens (an event tap that can't hold a key back, so it
+//! can never slow typing down): the whole shortcut is typed, then erased.
+//! Password boxes are never heard: macOS keeps their keys from every tap.
 
-// The keyboard hook is Windows-only; elsewhere only the tests use the rest.
-#![cfg_attr(not(windows), allow(dead_code))]
+// No keyboard hook on Linux: there only the tests use the rest.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use serde::Deserialize;
 
@@ -57,7 +61,7 @@ pub fn wanted(on: Option<&str>, list: &[Snippet]) -> bool {
     on != Some("0") && !list.is_empty()
 }
 
-pub use imp::configure;
+pub use imp::{access, configure};
 
 #[cfg(windows)]
 mod imp {
@@ -265,11 +269,355 @@ mod imp {
             HOOK.stop();
         }
     }
+
+    pub fn access(_ask: bool) -> bool {
+        true
+    }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use crate::tools::wk::mac;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Condvar, Mutex, OnceLock};
+    use std::time::Duration;
+
+    type Ref = *const c_void;
+    type TapCallback = extern "C" fn(proxy: Ref, kind: u32, event: Ref, user: *mut c_void) -> Ref;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, cb: TapCallback, user: *mut c_void) -> Ref;
+        fn CGEventTapEnable(tap: Ref, enable: u8);
+        fn CGEventGetFlags(e: Ref) -> u64;
+        fn CGEventSetFlags(e: Ref, flags: u64);
+        fn CGEventGetIntegerValueField(e: Ref, field: u32) -> i64;
+        fn CGEventSetIntegerValueField(e: Ref, field: u32, value: i64);
+        fn CGEventKeyboardGetUnicodeString(e: Ref, max: usize, len: *mut usize, out: *mut u16);
+        fn CGEventKeyboardSetUnicodeString(e: Ref, len: usize, s: *const u16);
+        fn CGEventSourceCreate(state: i32) -> Ref;
+        fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
+        fn CGEventPost(tap: u32, e: Ref);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopDefaultMode: Ref;
+        fn CFRelease(cf: Ref);
+        fn CFRunLoopGetCurrent() -> Ref;
+        fn CFRunLoopStop(rl: Ref);
+        fn CFRunLoopAddSource(rl: Ref, src: Ref, mode: Ref);
+        fn CFRunLoopRemoveSource(rl: Ref, src: Ref, mode: Ref);
+        fn CFRunLoopRunInMode(mode: Ref, secs: f64, once: u8) -> i32;
+        fn CFMachPortCreateRunLoopSource(alloc: Ref, port: Ref, order: isize) -> Ref;
+        fn CFMachPortInvalidate(port: Ref);
+        fn CFMachPortIsValid(port: Ref) -> u8;
+    }
+
+    /// Tag on Aru's own key presses so the tap ignores them.
+    const MARK: i64 = 0x4152_5553; // "ARUS"
+    const KEY_CODE: u32 = 9;
+    const GOES_TO_PID: u32 = 40;
+    const USER_DATA: u32 = 42;
+
+    const KEY_DOWN: u32 = 10;
+    const MOUSE_DOWNS: [u32; 3] = [1, 3, 25];
+
+    const SHIFT: u64 = 0x2_0000;
+    const CONTROL: u64 = 0x4_0000;
+    const OPTION: u64 = 0x8_0000;
+    const COMMAND: u64 = 0x10_0000;
+
+    const RETURN: u16 = 36;
+    const TAB: u16 = 48;
+    const DELETE: u16 = 51;
+
+    struct Typed {
+        list: Vec<Snippet>,
+        buf: String,
+        pid: i32,
+    }
+    static TYPED: Mutex<Typed> = Mutex::new(Typed { list: Vec::new(), buf: String::new(), pid: 0 });
+    static WANTED: Mutex<bool> = Mutex::new(false);
+    static CHANGED: Condvar = Condvar::new();
+    static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    /// The listening thread's run loop, while it listens.
+    static LOOP: Mutex<usize> = Mutex::new(0);
+    static TYPER: OnceLock<Mutex<Sender<(usize, String)>>> = OnceLock::new();
+
+    fn typed() -> std::sync::MutexGuard<'static, Typed> {
+        TYPED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    extern "C" fn on_event(_proxy: Ref, kind: u32, event: Ref, _user: *mut c_void) -> Ref {
+        const DISABLED_TIMEOUT: u32 = 0xFFFF_FFFE;
+        const DISABLED_USER: u32 = 0xFFFF_FFFF;
+        match kind {
+            KEY_DOWN => {
+                if unsafe { CGEventGetIntegerValueField(event, USER_DATA) } != MARK {
+                    on_key(event);
+                }
+            }
+            DISABLED_TIMEOUT | DISABLED_USER => {
+                let tap = TAP.load(Ordering::SeqCst);
+                if !tap.is_null() {
+                    unsafe { CGEventTapEnable(tap, 1) };
+                }
+            }
+            // A click moves the text cursor.
+            _ => typed().buf.clear(),
+        }
+        event
+    }
+
+    fn on_key(event: Ref) {
+        // SAFETY: reads fields of the live event it was given.
+        let (goes_to, flags, key) =
+            unsafe { (CGEventGetIntegerValueField(event, GOES_TO_PID) as i32, CGEventGetFlags(event), CGEventGetIntegerValueField(event, KEY_CODE) as u16) };
+        // The notch can have the keyboard while another app is in front, so
+        // where the key goes counts, not which app is in front.
+        let pid = if goes_to > 0 { goes_to } else { crate::system::macos::frontmost_pid() };
+        let mut t = typed();
+        if pid != t.pid {
+            t.pid = pid;
+            t.buf.clear();
+        }
+        if pid as u32 == std::process::id() || flags & (COMMAND | CONTROL) != 0 {
+            t.buf.clear();
+            return;
+        }
+        if key == DELETE {
+            // With Option it takes a whole word.
+            if flags & OPTION != 0 {
+                t.buf.clear();
+            } else {
+                t.buf.pop();
+            }
+            return;
+        }
+        let mut units = [0u16; 8];
+        let mut n = 0;
+        unsafe { CGEventKeyboardGetUnicodeString(event, units.len(), &mut n, units.as_mut_ptr()) };
+        let chars: Vec<char> = char::decode_utf16(units[..n.min(units.len())].iter().copied()).map(|c| c.unwrap_or('\u{1}')).collect();
+        if chars.iter().any(|c| c.is_control() || ends_word(*c)) {
+            t.buf.clear();
+            return;
+        }
+        // (None: an accent waiting for its letter.)
+        for c in chars {
+            push(&mut t.buf, c);
+        }
+        let Some(s) = find(&t.buf, &t.list) else { return };
+        let job = (s.trigger.chars().count(), s.text.clone());
+        t.buf.clear();
+        if let Some(tx) = TYPER.get() {
+            let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
+        }
+    }
+
+    /// Arrows, Home, F1 and friends arrive as characters of Apple's own.
+    fn ends_word(c: char) -> bool {
+        ('\u{F700}'..='\u{F8FF}').contains(&c)
+    }
+
+    /// Press and let go of a key, or type `text` with it. The flags are set
+    /// outright, so a Shift still held from the shortcut doesn't count.
+    fn press(source: Ref, key: u16, flags: u64, text: &[u16]) {
+        for down in [true, false] {
+            // SAFETY: an event made, filled in, posted and released here.
+            unsafe {
+                let e = CGEventCreateKeyboardEvent(source, key, down);
+                if e.is_null() {
+                    return;
+                }
+                CGEventSetFlags(e, flags);
+                CGEventSetIntegerValueField(e, USER_DATA, MARK);
+                if !text.is_empty() {
+                    CGEventKeyboardSetUnicodeString(e, text.len(), text.as_ptr());
+                }
+                CGEventPost(1, e);
+                CFRelease(e);
+            }
+            // Some apps lose keys that come all at once.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Erase the shortcut, then type the phrase. New lines go in as
+    /// Shift+Return so chat apps add a line instead of sending.
+    fn type_out(erase: usize, text: &str) {
+        const PRIVATE: i32 = -1;
+        let source = unsafe { CGEventSourceCreate(PRIVATE) };
+        for _ in 0..erase {
+            press(source, DELETE, 0, &[]);
+        }
+        for part in pieces(text) {
+            match part {
+                Piece::Line => {
+                    press(source, RETURN, SHIFT, &[]);
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                Piece::Tab => press(source, TAB, 0, &[]),
+                Piece::Text(units) => press(source, 0, 0, &units),
+            }
+        }
+        if !source.is_null() {
+            unsafe { CFRelease(source) };
+        }
+    }
+
+    fn start_typer() {
+        TYPER.get_or_init(|| {
+            let (tx, rx) = channel::<(usize, String)>();
+            let _ = std::thread::Builder::new().name("aru-snippet-typer".into()).spawn(move || {
+                for (erase, text) in rx {
+                    // Let the shortcut's last key arrive first.
+                    std::thread::sleep(Duration::from_millis(40));
+                    type_out(erase, &text);
+                }
+            });
+            Mutex::new(tx)
+        });
+    }
+
+    fn wanted_now() -> bool {
+        *WANTED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Listens until snippets go off or the permission does. False if macOS refused.
+    fn listen() -> bool {
+        const ANNOTATED_SESSION: u32 = 2; // says which app each key goes to
+        const LAST: u32 = 1;
+        const LISTEN_ONLY: u32 = 1;
+        let mask = MOUSE_DOWNS.iter().fold(1u64 << KEY_DOWN, |m, b| m | 1 << b);
+        // SAFETY: the tap and its source are made, used and released on this
+        // thread, with a static callback.
+        unsafe {
+            let tap = CGEventTapCreate(ANNOTATED_SESSION, LAST, LISTEN_ONLY, mask, on_event, std::ptr::null_mut());
+            if tap.is_null() {
+                return false;
+            }
+            let src = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+            if src.is_null() {
+                CFRelease(tap);
+                return false;
+            }
+            let rl = CFRunLoopGetCurrent();
+            TAP.store(tap as *mut c_void, Ordering::SeqCst);
+            CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
+            CGEventTapEnable(tap, 1);
+            *LOOP.lock().unwrap_or_else(|e| e.into_inner()) = rl as usize;
+            while wanted_now() && mac::trusted() && CFMachPortIsValid(tap) != 0 {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 10.0, 0);
+            }
+            *LOOP.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+            CGEventTapEnable(tap, 0);
+            TAP.store(std::ptr::null_mut(), Ordering::SeqCst);
+            CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
+            CFMachPortInvalidate(tap);
+            CFRelease(src);
+            CFRelease(tap);
+        }
+        typed().buf.clear();
+        true
+    }
+
+    fn start_listener() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = std::thread::Builder::new().name("aru-snippets".into()).spawn(|| {
+                let mut refused = false;
+                loop {
+                    let mut on = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*on {
+                        on = CHANGED.wait(on).unwrap_or_else(|e| e.into_inner());
+                    }
+                    drop(on);
+                    if mac::trusted() {
+                        let ok = listen();
+                        if !ok && !refused {
+                            crate::life::log("snippets: macOS refused the keyboard tap");
+                        }
+                        refused = !ok;
+                        if ok {
+                            continue;
+                        }
+                    }
+                    // Until it's allowed in System Settings.
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+            });
+        });
+    }
+
+    /// Apply the saved settings: swap in the list and start or stop listening.
+    pub fn configure(items: Option<&str>, on: Option<&str>) {
+        let list = parse(items);
+        let run = wanted(on, &list);
+        {
+            let mut t = typed();
+            t.list = if run { list } else { Vec::new() };
+            t.buf.clear();
+        }
+        *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = run;
+        if run {
+            start_typer();
+            start_listener();
+            CHANGED.notify_all();
+        } else {
+            let rl = LOOP.lock().unwrap_or_else(|e| e.into_inner());
+            if *rl != 0 {
+                // SAFETY: the loop is alive while it is in LOOP, which is held.
+                unsafe { CFRunLoopStop(*rl as Ref) };
+            }
+        }
+    }
+
+    /// Whether macOS lets Aru hear and press keys. `ask` brings up its question.
+    pub fn access(ask: bool) -> bool {
+        mac::trusted() || (ask && mac::ask_access())
+    }
+}
+
+#[cfg(target_os = "linux")]
 mod imp {
     pub fn configure(_items: Option<&str>, _on: Option<&str>) {}
+    pub fn access(_ask: bool) -> bool {
+        true
+    }
+}
+
+/// A phrase as key presses on a Mac.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Text(Vec<u16>),
+    Line,
+    Tab,
+}
+
+/// One key press carries at most 20 UTF-16 units there; never half an emoji.
+#[cfg(any(target_os = "macos", test))]
+fn pieces(text: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for c in text.chars() {
+        match c {
+            '\r' => {}
+            '\n' => out.push(Piece::Line),
+            '\t' => out.push(Piece::Tab),
+            _ => {
+                let mut b = [0u16; 2];
+                let units = c.encode_utf16(&mut b);
+                match out.last_mut() {
+                    Some(Piece::Text(t)) if t.len() + units.len() <= 20 => t.extend_from_slice(units),
+                    _ => out.push(Piece::Text(units.to_vec())),
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -317,5 +665,15 @@ mod tests {
         assert!(wanted(Some("1"), &one));
         assert!(!wanted(Some("0"), &one));
         assert!(!wanted(None, &[]));
+    }
+
+    #[test]
+    fn a_phrase_goes_out_in_whole_characters() {
+        let u = |s: &str| Piece::Text(s.encode_utf16().collect());
+        assert_eq!(pieces("Hi\r\n\tyou"), [u("Hi"), Piece::Line, Piece::Tab, u("you")]);
+        // The emoji would be the 20th and 21st unit.
+        let long = format!("{}🙂b", "a".repeat(19));
+        assert_eq!(pieces(&long), [u(&"a".repeat(19)), u("🙂b")]);
+        assert!(pieces("").is_empty());
     }
 }

@@ -103,6 +103,12 @@ pub fn apply_snippets(state: &AppState) {
     crate::snippets::configure(setting(state, "snippets.items").as_deref(), setting(state, "snippets.on").as_deref());
 }
 
+/// Whether the system lets snippets work. `ask` brings up macOS's question.
+#[tauri::command(async)]
+pub fn snippets_access(ask: bool) -> bool {
+    crate::snippets::access(ask)
+}
+
 #[tauri::command]
 pub fn autostart_set(app: AppHandle, state: State<'_, AppState>, on: bool) -> R<()> {
     crate::startup::set(&app, on)?;

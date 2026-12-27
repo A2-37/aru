@@ -290,6 +290,17 @@ export function SnippetsPanel() {
     }
   };
 
+  // A Mac has to allow it, in System Settings: look again until it does.
+  const [allowed, setAllowed] = useState(true);
+  const waiting = IS_MAC && on && list.length > 0;
+  useEffect(() => {
+    if (!waiting) return;
+    const look = () => void api.snippetsAccess(false).then(setAllowed, () => {});
+    look();
+    const timer = window.setInterval(look, 3000);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+
   const listRef = useRef(list);
   listRef.current = list;
   const remove = async (x: Snippet) => {
@@ -340,7 +351,16 @@ export function SnippetsPanel() {
             {editing ? "Save" : (<><Plus /> Add</>)}
           </button>
         </div>
-        <p className="faint">Type a shortcut in any app and it turns into the text. Starting shortcuts with ; or / stops them firing inside normal words. Aru's own windows are left alone.</p>
+        {waiting && !allowed ? (
+          <div className="notice info">
+            <span className="grow">To type these, Aru needs Accessibility access. Already on? macOS forgets after an update: remove Aru there with −, then allow it again.</span>
+            <button type="button" className="btn sm" onClick={() => void api.snippetsAccess(true).then(setAllowed, () => {})}>
+              Allow
+            </button>
+          </div>
+        ) : (
+          <p className="faint">Type a shortcut in any app and it turns into the text. Starting shortcuts with ; or / stops them firing inside normal words. Aru's own windows are left alone.</p>
+        )}
       </form>
       <ul className="notesp-list">
         {list.length === 0 && <li className="muted">No snippets yet. Try ;email for your email address.</li>}

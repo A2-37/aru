@@ -99,6 +99,7 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 ### 0.3.42 · Next
 
+- **Three more tools on Mac.** Snippets, pin a window on top, and monitor brightness.
 - **Birthdays.** Your own events can repeat every year.
 - **Your own Pomodoro.** Pick how long to focus and how long to rest.
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
@@ -106,9 +107,7 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 ### Ideas · No version yet
 
-- **More tools on Mac.** [Snippets](https://github.com/aryamthecodebreaker/aru/issues/115), [pin a window on top](https://github.com/aryamthecodebreaker/aru/issues/114), [monitor brightness](https://github.com/aryamthecodebreaker/aru/issues/113).
-
-Not started. [Want to build one?](https://github.com/aryamthecodebreaker/aru/issues?q=is%3Aopen+label%3A%22good+first+issue%22%2C%22help+wanted%22)
+The ones that were here are all in 0.3.42. [Want to build something else?](https://github.com/aryamthecodebreaker/aru/issues?q=is%3Aopen+label%3A%22good+first+issue%22%2C%22help+wanted%22)
 
 Missing something? [Ask for it](https://github.com/aryamthecodebreaker/aru/issues).
 

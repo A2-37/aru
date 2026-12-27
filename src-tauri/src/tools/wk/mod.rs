@@ -3,10 +3,14 @@
 //! is tested everywhere, plus the window plumbing of each system.
 
 pub mod appsets;
+#[cfg(any(target_os = "macos", test))]
+pub mod ddc;
 pub mod geom;
 #[cfg(any(target_os = "macos", test))]
 pub mod hop_id;
 pub mod keys;
+#[cfg(any(target_os = "macos", test))]
+pub mod over;
 pub mod zones;
 
 #[cfg(target_os = "linux")]
@@ -15,6 +19,8 @@ pub mod keys_linux;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "macos")]
+pub mod mirror;
 #[cfg(windows)]
 pub mod pump;
 #[cfg(windows)]

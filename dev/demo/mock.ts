@@ -329,6 +329,7 @@ const responses: Record<string, (a: any) => unknown> = {
   update_status: () => ({ current: version, ready: null, manual: null }),
   settings_all: () => SETTINGS,
   settings_set: (a) => { SETTINGS[a.key] = a.value; void emit("settings:changed", [a.key, a.value]); return null; },
+  snippets_access: ({ ask }) => ask || new URLSearchParams(location.search).get("access") !== "no",
   screens_info: () => ({
     screens: [
       { id: "built-in", name: "Built-in screen", main: true },

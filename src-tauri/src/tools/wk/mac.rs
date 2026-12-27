@@ -16,6 +16,7 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWork
 use tauri::AppHandle;
 
 use super::geom::{self, Rect};
+use super::over::Seen;
 
 type CFTypeRef = *const c_void;
 
@@ -53,6 +54,7 @@ extern "C" {
     fn AXValueCreate(kind: u32, ptr: *const c_void) -> CFTypeRef;
     fn AXValueGetValue(v: CFTypeRef, kind: u32, ptr: *mut c_void) -> u8;
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(opts: CFTypeRef) -> u8;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -68,6 +70,9 @@ extern "C" {
     fn CFStringGetCString(s: CFTypeRef, buf: *mut i8, size: isize, enc: u32) -> u8;
     fn CFArrayGetCount(a: CFTypeRef) -> isize;
     fn CFArrayGetValueAtIndex(a: CFTypeRef, i: isize) -> CFTypeRef;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+    fn CFDictionaryCreate(alloc: CFTypeRef, keys: *const CFTypeRef, values: *const CFTypeRef, n: isize, kc: *const c_void, vc: *const c_void) -> CFTypeRef;
     fn CFDictionaryGetValue(d: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     fn CFNumberGetValue(n: CFTypeRef, kind: isize, out: *mut c_void) -> u8;
 }
@@ -122,6 +127,31 @@ fn attr(el: CFTypeRef, name: &str) -> Option<Cf> {
 /// Whether Aru may use the Accessibility API.
 pub fn trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// The same, bringing up macOS's own question and its settings page if not.
+pub fn ask_access() -> bool {
+    let key = cfstr("AXTrustedCheckOptionPrompt");
+    let asked = unsafe {
+        let opts = Cf(CFDictionaryCreate(
+            std::ptr::null(),
+            &key.0,
+            &kCFBooleanTrue,
+            1,
+            &raw const kCFTypeDictionaryKeyCallBacks,
+            &raw const kCFTypeDictionaryValueCallBacks,
+        ));
+        AXIsProcessTrustedWithOptions(opts.0) != 0
+    };
+    if !asked {
+        open_privacy("Privacy_Accessibility");
+    }
+    asked
+}
+
+/// A page of System Settings > Privacy & Security.
+pub fn open_privacy(page: &str) {
+    let _ = std::process::Command::new("/usr/bin/open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{page}")).status();
 }
 
 fn need_access() -> String {
@@ -202,7 +232,7 @@ fn handle(pid: i32, number: u32) -> isize {
 
 /// The window behind a handle. One without a number is the app's focused one.
 fn window_at(h: isize) -> Option<Cf> {
-    let (pid, number) = (((h as i64) >> 32) as i32, h as u32);
+    let (pid, number) = parts(h);
     if number == 0 {
         return focused_window(pid);
     }
@@ -393,6 +423,73 @@ pub fn app_windows() -> Vec<MacWin> {
         }
     }
     out
+}
+
+/// Every window on screen from the front backwards, Aru's own included.
+pub fn stack() -> Vec<Seen> {
+    const ON_SCREEN_ONLY: u32 = 1 << 0;
+    const EXCLUDE_DESKTOP: u32 = 1 << 4;
+    const NUMBER_F64: isize = 13;
+    // SAFETY: reads the list macOS made for this call, released at the end.
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0);
+        if list.is_null() {
+            return Vec::new();
+        }
+        let list = Cf(list);
+        let one = |d: CFTypeRef| {
+            let mut r = CGRect::default();
+            let bounds = CFDictionaryGetValue(d, cfstr("kCGWindowBounds").0);
+            if bounds.is_null() || CGRectMakeWithDictionaryRepresentation(bounds, &mut r) == 0 {
+                return None;
+            }
+            let mut alpha = 1f64;
+            let a = CFDictionaryGetValue(d, cfstr("kCGWindowAlpha").0);
+            if !a.is_null() {
+                CFNumberGetValue(a, NUMBER_F64, &mut alpha as *mut f64 as *mut c_void);
+            }
+            Some(Seen {
+                number: dict_i64(d, "kCGWindowNumber")? as u32,
+                pid: dict_i64(d, "kCGWindowOwnerPID")? as i32,
+                layer: dict_i64(d, "kCGWindowLayer")?,
+                visible: alpha > 0.05,
+                titled: to_string(CFDictionaryGetValue(d, cfstr("kCGWindowName").0)).is_some_and(|t| !t.is_empty()),
+                rect: Rect { x: r.origin.x.round() as i32, y: r.origin.y.round() as i32, w: r.size.w.round() as i32, h: r.size.h.round() as i32 },
+            })
+        };
+        (0..CFArrayGetCount(list.0)).filter_map(|i| one(CFArrayGetValueAtIndex(list.0, i))).collect()
+    }
+}
+
+/// Whether a window is still there, on screen or not.
+pub fn is_open(number: u32) -> bool {
+    const INCLUDING_WINDOW: u32 = 1 << 3;
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(INCLUDING_WINDOW, number);
+        !list.is_null() && CFArrayGetCount(Cf(list).0) > 0
+    }
+}
+
+/// A handle's process, and the window's number.
+pub fn parts(h: isize) -> (i32, u32) {
+    (((h as i64) >> 32) as i32, h as u32)
+}
+
+/// Bring the window behind a handle to the front. Without Accessibility, its
+/// app comes forward with whichever window it had in front.
+pub fn come_forward(h: isize) {
+    let (pid, _) = parts(h);
+    if !trusted() {
+        return crate::system::macos::activate_pid(pid);
+    }
+    if let Some(w) = window_at(h) {
+        let _ = bring(pid, &w);
+    }
+    // Newer versions of macOS can leave an app that isn't in front where it is.
+    let app = app_el(pid);
+    unsafe {
+        AXUIElementSetAttributeValue(app.0, cfstr("AXFrontmost").0, kCFBooleanTrue);
+    }
 }
 
 /// Apps with windows on screen, front to back, one entry each.

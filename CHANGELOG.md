@@ -4,6 +4,9 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Mac:** **Snippets.** Type a shortcut like `;addr` in any app and it turns into your text. macOS asks for Accessibility access first.
+- **Mac:** **Pin on top.** Keep a window above the others: when something covers it, a live copy shows on top, and a click on it brings the window back. Needs macOS 12.3 or later and Screen Recording access.
+- **Mac:** **Monitor controls.** Brightness for the built-in screen and Apple's own displays, and brightness, contrast and volume for other monitors on Apple silicon.
 - **Birthdays.** Your events can repeat every year: pick **Every year** in the event window, here or in Google Calendar. A birthday on 29 February shows on the 28th in other years. Setting an all-day event's first day back to the year of birth now moves its last day too.
 - **Your own Pomodoro.** Type how many minutes to focus and to rest in Timers. Aru keeps them for next time.
 

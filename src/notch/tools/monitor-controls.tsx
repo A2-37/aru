@@ -1,6 +1,7 @@
 import { Monitor, RefreshCw } from "../../ui/icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errText } from "../../lib/api";
+import { IS_MAC } from "../../lib/platform";
 import { throttle } from "../../lib/throttle";
 import { Range, Seg, Spinner } from "../../ui/controls";
 import type { ToolCtx, ToolDef } from "./types";
@@ -115,7 +116,7 @@ function MonitorControls({ fail }: ToolCtx) {
           </section>
         ))}
       </div>
-      <p className="faint">External monitors need DDC/CI switched on in their own menu (most have it on). Switching input sends this monitor to the other computer or console.</p>
+      <p className="faint">External monitors need DDC/CI switched on in their own menu (most have it on). {IS_MAC ? "On Intel Macs, only the built-in screen and Apple’s own displays can be changed." : "Switching input sends this monitor to the other computer or console."}</p>
     </div>
   );
 }
@@ -124,10 +125,10 @@ function MonitorControls({ fail }: ToolCtx) {
 export const tool: ToolDef = {
   id: "monitor-controls",
   name: "Monitor controls",
-  blurb: "Brightness, contrast and input.",
+  blurb: IS_MAC ? "Brightness, contrast and volume." : "Brightness, contrast and input.",
   icon: Monitor,
   group: "Screen",
-  platforms: ["windows"],
+  platforms: ["windows", "mac"],
   status: "ready",
   words: ["change monitor input", "power display", "brightness", "ddc", "contrast", "input source", "monitor"],
   Comp: MonitorControls,

@@ -347,6 +347,8 @@ export const api = {
   settingsAll: () => call<Record<string, string>>("settings_all"),
   settingsSet: (key: string, value: string) => call<void>("settings_set", { key, value }),
   screensInfo: () => call<ScreensInfo>("screens_info"),
+  /** Whether snippets may hear and press keys (a Mac asks). `ask` brings up its question. */
+  snippetsAccess: (ask: boolean) => call<boolean>("snippets_access", { ask }),
   autostartGet: () => call<boolean>("autostart_get"),
   autostartSet: (on: boolean) => call<void>("autostart_set", { on }),
   updateStatus: () => call<UpdateStatus>("update_status"),

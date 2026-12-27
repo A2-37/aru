@@ -60,9 +60,9 @@ export type PanelDef = {
   /** Guide words for the header: the span the panel is showing. Left out when
    *  the title already says it all. */
   guide?: (now: number) => string;
-  /** Hidden on macOS and Linux, where it can't work (snippets need a Windows keyboard hook). */
+  /** Hidden on macOS and Linux, where it can't work. */
   windowsOnly?: boolean;
-  /** Needs a native reader Linux doesn't have yet: left out there. */
+  /** Needs native code Linux doesn't have yet: left out there. */
   notOnLinux?: boolean;
   /** On Linux, what the desktop has to allow. */
   linuxNeeds?: keyof LinuxCan;
@@ -100,7 +100,7 @@ const ALL_PANELS: PanelDef[] = [
   { id: "sounds", title: "Sounds", icon: Headphones, Comp: SoundsPanel, guide: () => "Synthesised" },
   { id: "scratch", title: "Scratchpad", icon: PenLine, Comp: ScratchpadPanel, guide: () => "Saved as you type" },
   { id: "notes", title: "Notes", icon: StickyNote, Comp: NotesPanel },
-  { id: "snippets", title: "Snippets", icon: TextCursorInput, Comp: SnippetsPanel, guide: () => "Type a shortcut anywhere", windowsOnly: true },
+  { id: "snippets", title: "Snippets", icon: TextCursorInput, Comp: SnippetsPanel, guide: () => "Type a shortcut anywhere", notOnLinux: true },
 ];
 
 const panelsHere = () => ALL_PANELS.filter((p) => !(p.windowsOnly && (IS_MAC || IS_LINUX)) && !(IS_LINUX && (p.notOnLinux || (p.linuxNeeds && !LINUX_CAN[p.linuxNeeds]))));

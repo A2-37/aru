@@ -3,7 +3,10 @@
 //!
 //! External screens are driven over DDC/CI (the monitor's own settings, the
 //! ones its buttons change); a laptop's built-in screen through WMI, and
-//! through PowerShell where that fails. Windows only: macOS keeps DDC behind private APIs.
+//! through PowerShell where that fails. On a Mac, the built-in screen and
+//! Apple's own displays go the way the brightness keys do, and other monitors
+//! over DDC/CI, on Apple silicon. macOS has no public call for either, so both
+//! are looked up by name and left out where they're missing.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -528,14 +531,288 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use crate::tools::wk::ddc;
+    use std::ffi::{c_void, CStr, CString};
+    use std::sync::OnceLock;
+
+    type CFTypeRef = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGGetOnlineDisplayList(max: u32, ids: *mut u32, n: *mut u32) -> i32;
+        fn CGDisplayIsBuiltin(id: u32) -> u32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: CFTypeRef);
+        fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
+        fn CFStringCreateWithCString(alloc: CFTypeRef, s: *const i8, enc: u32) -> CFTypeRef;
+        fn CFDataGetLength(d: CFTypeRef) -> isize;
+        fn CFDataGetBytePtr(d: CFTypeRef) -> *const u8;
+    }
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOServiceMatching(name: *const i8) -> CFTypeRef;
+        fn IOServiceGetMatchingServices(port: u32, matching: CFTypeRef, iter: *mut u32) -> i32;
+        fn IOIteratorNext(iter: u32) -> u32;
+        fn IOObjectRelease(obj: u32) -> i32;
+        fn IORegistryEntryGetRegistryEntryID(entry: u32, id: *mut u64) -> i32;
+        fn IORegistryEntryCreateCFProperty(entry: u32, key: CFTypeRef, alloc: CFTypeRef, options: u32) -> CFTypeRef;
+    }
+
+    /// Owns a +1 Core Foundation reference.
+    struct Cf(CFTypeRef);
+    impl Drop for Cf {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) }
+            }
+        }
+    }
+    impl Cf {
+        fn new(p: CFTypeRef) -> Option<Cf> {
+            (!p.is_null()).then_some(Cf(p))
+        }
+    }
+    fn cfstr(s: &str) -> Cf {
+        let c = CString::new(s).unwrap_or_default();
+        Cf(unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8) })
+    }
+
+    /// What the brightness keys use. Values go from 0 to 1.
+    pub(super) struct Keys {
+        can: unsafe extern "C" fn(u32) -> bool,
+        get: unsafe extern "C" fn(u32, *mut f32) -> i32,
+        set: unsafe extern "C" fn(u32, f32) -> i32,
+        /// Tells Control Centre's slider.
+        changed: Option<unsafe extern "C" fn(u32, f64)>,
+    }
+
+    fn named(lib: *mut c_void, name: &CStr) -> Option<*mut c_void> {
+        // SAFETY: looks a name up in a loaded library.
+        let f = unsafe { libc::dlsym(lib, name.as_ptr()) };
+        (!f.is_null()).then_some(f)
+    }
+
+    pub(super) fn keys() -> Option<&'static Keys> {
+        static KEYS: OnceLock<Option<Keys>> = OnceLock::new();
+        // SAFETY: Apple's own library, with the shapes these calls have had since 10.12.
+        KEYS.get_or_init(|| unsafe {
+            let lib = libc::dlopen(c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices".as_ptr(), libc::RTLD_LAZY);
+            if lib.is_null() {
+                return None;
+            }
+            Some(Keys {
+                can: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> bool>(named(lib, c"DisplayServicesCanChangeBrightness")?),
+                get: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, *mut f32) -> i32>(named(lib, c"DisplayServicesGetBrightness")?),
+                set: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, f32) -> i32>(named(lib, c"DisplayServicesSetBrightness")?),
+                changed: named(lib, c"DisplayServicesBrightnessChanged").map(|f| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, f64)>(f)),
+            })
+        })
+        .as_ref()
+    }
+
+    fn displays() -> Vec<u32> {
+        let mut ids = [0u32; 16];
+        let mut n = 0;
+        let ok = unsafe { CGGetOnlineDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut n) } == 0;
+        if ok { ids[..(n as usize).min(ids.len())].to_vec() } else { Vec::new() }
+    }
+
+    type Create = unsafe extern "C" fn(CFTypeRef, u32) -> CFTypeRef;
+    type CopyEdid = unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32;
+    type I2c = unsafe extern "C" fn(CFTypeRef, u32, u32, *mut c_void, u32) -> i32;
+
+    /// The wire to a monitor on Apple silicon. Intel Macs have no such calls.
+    pub(super) struct Wire {
+        create: Create,
+        edid: CopyEdid,
+        read: I2c,
+        write: I2c,
+    }
+
+    pub(super) fn wire() -> Option<&'static Wire> {
+        static WIRE: OnceLock<Option<Wire>> = OnceLock::new();
+        // SAFETY: in IOKit (linked above) since macOS 11, with these shapes.
+        WIRE.get_or_init(|| unsafe {
+            let all = libc::RTLD_DEFAULT;
+            Some(Wire {
+                create: std::mem::transmute::<*mut c_void, Create>(named(all, c"IOAVServiceCreateWithService")?),
+                edid: std::mem::transmute::<*mut c_void, CopyEdid>(named(all, c"IOAVServiceCopyEDID")?),
+                read: std::mem::transmute::<*mut c_void, I2c>(named(all, c"IOAVServiceReadI2C")?),
+                write: std::mem::transmute::<*mut c_void, I2c>(named(all, c"IOAVServiceWriteI2C")?),
+            })
+        })
+        .as_ref()
+    }
+
+    /// Monitors are slow, and two messages at once garble each other.
+    static TALK: Mutex<()> = Mutex::new(());
+
+    struct Monitor {
+        id: u64,
+        service: Cf,
+    }
+
+    /// Every external monitor's end of the wire.
+    fn monitors(w: &Wire) -> Vec<Monitor> {
+        let mut out = Vec::new();
+        // SAFETY: plain IOKit calls; IOServiceGetMatchingServices takes the
+        // matching dictionary, and every object from the iterator is released.
+        unsafe {
+            let mut iter = 0;
+            if IOServiceGetMatchingServices(0, IOServiceMatching(c"DCPAVServiceProxy".as_ptr()), &mut iter) != 0 {
+                return out;
+            }
+            let (key, external) = (cfstr("Location"), cfstr("External"));
+            loop {
+                let entry = IOIteratorNext(iter);
+                if entry == 0 {
+                    break;
+                }
+                let place = Cf::new(IORegistryEntryCreateCFProperty(entry, key.0, std::ptr::null(), 0));
+                let mut id = 0;
+                if place.is_some_and(|p| CFEqual(p.0, external.0) != 0) && IORegistryEntryGetRegistryEntryID(entry, &mut id) == 0 {
+                    if let Some(service) = Cf::new((w.create)(std::ptr::null(), entry)) {
+                        out.push(Monitor { id, service });
+                    }
+                }
+                IOObjectRelease(entry);
+            }
+            IOObjectRelease(iter);
+        }
+        out
+    }
+
+    fn edid(w: &Wire, m: &Monitor) -> Option<Vec<u8>> {
+        let mut data = std::ptr::null();
+        // SAFETY: gives a CFData this owns, copied before it is released.
+        unsafe {
+            let ok = (w.edid)(m.service.0, &mut data) == 0;
+            let data = Cf::new(data).filter(|_| ok)?;
+            let n = CFDataGetLength(data.0).max(0) as usize;
+            let p = CFDataGetBytePtr(data.0);
+            (!p.is_null()).then(|| std::slice::from_raw_parts(p, n).to_vec())
+        }
+    }
+
+    fn read(w: &Wire, m: &Monitor, code: u8) -> Option<Level> {
+        let _one = TALK.lock().unwrap_or_else(|e| e.into_inner());
+        for go in 0..6 {
+            let mut ask = ddc::ask(code, go % 2 == 0);
+            let mut r = [0u8; ddc::REPLY];
+            // SAFETY: both buffers are as long as said.
+            let heard = unsafe {
+                let sent = (w.write)(m.service.0, ddc::MONITOR, ddc::HOST, ask.as_mut_ptr().cast(), ask.len() as u32) == 0;
+                // The standard gives a monitor 40 ms to think.
+                std::thread::sleep(Duration::from_millis(50));
+                sent && (w.read)(m.service.0, ddc::MONITOR, if go < 4 { ddc::HOST } else { 0 }, r.as_mut_ptr().cast(), r.len() as u32) == 0
+            };
+            if let Some((value, max)) = heard.then(|| ddc::answer(code, &r)).flatten() {
+                return Some(Level { value, max });
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    pub fn list() -> Result<Vec<Screen>, String> {
+        let screen = |id: String, name: String, internal: bool, brightness: Level| Screen {
+            id,
+            name,
+            internal,
+            brightness: Some(brightness),
+            contrast: None,
+            volume: None,
+            input: None,
+            inputs: Vec::new(),
+        };
+        let mut out = Vec::new();
+        if let Some(k) = keys() {
+            for d in displays() {
+                let mut v = 0f32;
+                // SAFETY: a display macOS just listed, and a number to write to.
+                if unsafe { (k.can)(d) && (k.get)(d, &mut v) == 0 } {
+                    let built_in = unsafe { CGDisplayIsBuiltin(d) } != 0;
+                    let name = if built_in { "Built-in display" } else { "Apple display" };
+                    out.push(screen(format!("display:{d}"), name.into(), built_in, Level { value: (v.clamp(0.0, 1.0) * 100.0).round() as u32, max: 100 }));
+                }
+            }
+        }
+        if let Some(w) = wire() {
+            for m in monitors(w) {
+                // No introduction: nothing on that port.
+                let Some(e) = edid(w, &m) else { continue };
+                // Apple's own displays don't answer here, and are in already.
+                let Some(brightness) = read(w, &m, BRIGHTNESS) else { continue };
+                let name = ddc::name(&e).unwrap_or_else(|| "Monitor".into());
+                let base = screen(format!("wire:{}", m.id), name, false, brightness);
+                out.push(Screen { contrast: read(w, &m, CONTRAST), volume: read(w, &m, VOLUME), ..base });
+            }
+        }
+        if out.is_empty() {
+            return Err(if cfg!(target_arch = "x86_64") {
+                "No screen here can be changed. On an Intel Mac, that's only the built-in screen and Apple's own displays."
+            } else {
+                "No screen here can be changed. External monitors need DDC/CI switched on in their own menu, and some adapters and docks don't pass it on."
+            }
+            .into());
+        }
+        Ok(out)
+    }
+
+    pub fn set(id: &str, code: u8, value: u32) -> Result<(), String> {
+        const GONE: &str = "That monitor isn't connected any more";
+        if let Some(d) = id.strip_prefix("display:").and_then(|d| d.parse::<u32>().ok()) {
+            if code != BRIGHTNESS {
+                return Err("This screen only has brightness".into());
+            }
+            let k = keys().ok_or("macOS doesn't allow it")?;
+            if !displays().contains(&d) {
+                return Err(GONE.into());
+            }
+            let v = value.min(100) as f32 / 100.0;
+            // SAFETY: a display that is there.
+            if unsafe { (k.set)(d, v) } != 0 {
+                return Err("The screen didn't accept that.".into());
+            }
+            if let Some(changed) = k.changed {
+                unsafe { changed(d, v.into()) };
+            }
+            return Ok(());
+        }
+        if code == INPUT {
+            return Err("Switching input isn't on Mac yet".into());
+        }
+        let w = wire().ok_or(GONE)?;
+        let m = id.strip_prefix("wire:").and_then(|i| i.parse::<u64>().ok()).and_then(|i| monitors(w).into_iter().find(|m| m.id == i)).ok_or(GONE)?;
+        let mut message = ddc::set(code, value.min(u16::MAX.into()) as u16);
+        let _one = TALK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut taken = false;
+        // Twice: nothing says whether a monitor heard it.
+        for _ in 0..2 {
+            // SAFETY: the buffer is as long as said.
+            taken |= unsafe { (w.write)(m.service.0, ddc::MONITOR, ddc::HOST, message.as_mut_ptr().cast(), message.len() as u32) } == 0;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if taken { Ok(()) } else { Err("The monitor didn't accept that. Check DDC/CI is on in its menu.".into()) }
+    }
+
+    pub fn check(_: u32) {}
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::*;
     pub fn list() -> Result<Vec<Screen>, String> {
-        Err("Monitor controls are Windows only for now".into())
+        Err("Monitor controls aren't on Linux yet".into())
     }
     pub fn set(_id: &str, _code: u8, _value: u32) -> Result<(), String> {
-        Err("Monitor controls are Windows only for now".into())
+        Err("Monitor controls aren't on Linux yet".into())
     }
 
     pub fn check(_: u32) {}
@@ -544,6 +821,17 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// macOS may drop these in a new version: then the sliders go missing.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_still_has_the_calls() {
+        assert!(imp::keys().is_some());
+        assert!(imp::wire().is_some() || cfg!(target_arch = "x86_64"));
+        for s in imp::list().unwrap_or_default() {
+            println!("{s:?}");
+        }
+    }
 
     #[test]
     fn reads_vcp_codes_from_capabilities() {
