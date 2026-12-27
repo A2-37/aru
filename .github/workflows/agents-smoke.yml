@@ -67,7 +67,8 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression
+          # On its own: it turns on strict mode for whatever comes after it.
+          pwsh -NoProfile -Command "Invoke-RestMethod https://antigravity.google/cli/install.ps1 | Invoke-Expression"
           $env:AGY = "$env:LOCALAPPDATA\agy\bin\agy.exe"
           & $env:AGY --version
           $env:ARU_SMOKE_TEST = (cargo test --locked --lib --no-run --message-format=json --manifest-path src-tauri/Cargo.toml | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object executable | Select-Object -Last 1).executable
