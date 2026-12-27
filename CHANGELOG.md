@@ -7,6 +7,9 @@ Notable changes are summarized here. See the linked release notes for details.
 - **Mac:** **Snippets.** Type a shortcut like `;addr` in any app and it turns into your text. macOS asks for Accessibility access first.
 - **Mac:** **Pin on top.** Keep a window above the others: when something covers it, a live copy shows on top, and a click on it brings the window back. Needs macOS 12.3 or later and Screen Recording access.
 - **Mac:** **Monitor controls.** Brightness for the built-in screen and Apple's own displays, and brightness, contrast and volume for other monitors on Apple silicon.
+
+## [0.3.41](docs/releases/v0.3.41.md)
+
 - **Closed Google's page by mistake? Aru no longer gets stuck.** While it waits you get **Open the page again** and **Cancel**, and when you come back without signing in, the **Sign in with Google** button is back by itself. "Sign in again" on the notch, in Settings, Mail and Calendar can also be pressed again at any time.
 - **Allow or Deny Antigravity from the notch.** Turn on **Approve Antigravity from the notch** in Settings, or press Connect Antigravity in Agents. Commands, connected tools and file changes it would ask about show up on the notch, and your own rules in Antigravity still count. Tried with Antigravity's terminal version.
 
