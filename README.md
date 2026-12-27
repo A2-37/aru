@@ -92,18 +92,13 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 **The plan can change.** This is a plan, not a promise. Features can move to another version, change or be dropped, and there are no dates.
 
-### 0.3.39 · Out now
-
-- **Kilo Code in Agents.** See its sessions on the notch, and Allow or Deny what it asks.
-- **Over 100 fixes.** Mostly for Mac and Linux: window tools, sound, Bluetooth, app names and icons.
-
-### 0.3.40 · Next
+### 0.3.40 · Out now
 
 - **One button for Google.** Sign in to Gmail from the notch or Settings. Each account takes about a minute to set up, then it's one click.
 - **Star and Share buttons.** At the top of the notch, for telling a friend about Aru.
 - **44 more fixes.** For Mac and Linux: repeating events, clock changes and app search.
 
-### 0.3.41 · After that
+### 0.3.41 · Next
 
 - **Answer Antigravity from the notch.** Allow or Deny what it asks, as with Claude Code and Codex.
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
