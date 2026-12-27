@@ -92,15 +92,13 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 **The plan can change.** This is a plan, not a promise. Features can move to another version, change or be dropped, and there are no dates.
 
-### 0.3.40 · Out now
-
-- **One button for Google.** Sign in to Gmail from the notch or Settings. Each account takes about a minute to set up, then it's one click.
-- **Star and Share buttons.** At the top of the notch, for telling a friend about Aru.
-- **44 more fixes.** For Mac and Linux: repeating events, clock changes and app search.
-
-### 0.3.41 · Next
+### 0.3.41 · Out now
 
 - **Answer Antigravity from the notch.** Allow or Deny what it asks, as with Claude Code and Codex.
+- **Google sign-in you can cancel.** Closed the page by accident? Open it again, or start over.
+
+### 0.3.42 · Next
+
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
 - **Faster Money setup.** The first sync takes minutes, not hours.
 
