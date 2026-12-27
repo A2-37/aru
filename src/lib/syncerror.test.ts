@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { friendlyGoogleSignInError, friendlySyncError, needsSignIn } from "./syncerror";
+import { readFileSync } from "node:fs";
+import { apisOff, friendlyGoogleSignInError, friendlySyncError, needsSignIn } from "./syncerror";
 
 describe("friendlySyncError", () => {
   it("suggests reconnecting an unreadable calendar without Google sign-in", () => {
@@ -27,6 +28,12 @@ describe("friendlySyncError", () => {
     expect(friendlySyncError("Google is rate-limiting requests; try again in a minute.")).toBe("Google is rate-limiting requests; try again in a minute.");
     expect(needsSignIn(null)).toBe(false);
   });
+});
+
+it("knows when Google's own switch is what's missing", () => {
+  const rust = readFileSync("src-tauri/src/google/mod.rs", "utf8").match(/const API_OFF: &str = "(.*)";/)![1];
+  expect(apisOff(rust)).toBe(true);
+  expect(apisOff("SIGN_IN_AGAIN")).toBe(false);
 });
 
 describe("friendlyGoogleSignInError", () => {

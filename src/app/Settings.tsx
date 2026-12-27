@@ -3,10 +3,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Bot, CalendarDays, Mail, Music, Timer } from "lucide-react";
 import { Check, Minus, MoveDiagonal, Plus, RefreshCw, Trash2 } from "../ui/icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, errText, type Account } from "../lib/api";
+import { api, errText, type Account, type Unread } from "../lib/api";
 import { AddAccount, CalendarLink } from "./AddAccount";
 import { GoogleKeyGuide } from "./GoogleSignIn";
 import { tourOpen } from "./tourstate";
+import { GoogleG } from "../ui/GoogleG";
 import { setupOpen } from "./EmailSetup";
 import { useAsync, useEvent, useJsonSetting, usePoll, useSettings } from "../lib/hooks";
 import { prettyHotkey } from "../notch/command";
@@ -25,7 +26,7 @@ import { FONT_KEY, FONTS, ICON_STYLES, ICONS_KEY } from "../ui/look";
 import { ShapeIcon, type Shapes } from "../ui/styled-icon";
 import { Notice, Range, Seg, Spinner, Switch } from "../ui/controls";
 import { CollectControl } from "../ui/collect";
-import { friendlyGoogleSignInError } from "../lib/syncerror";
+import { apisOff, friendlyGoogleSignInError } from "../lib/syncerror";
 import { SHARE_HIDE_KEY } from "../lib/share";
 import { REPO_URL } from "../lib/star";
 import { IS_LINUX, IS_MAC, SECRET_STORE, THIS_COMPUTER } from "../lib/platform";
@@ -643,17 +644,19 @@ function Row({ label, hint, wide, children }: { label: ReactNode; hint?: ReactNo
 // ----------------------------------------------------------------- accounts
 
 function AccountsSection() {
-  const ready = useAsync(() => api.googleClientReady(), []);
   const accounts = useAsync(() => api.accounts(), []);
   useEvent("accounts:changed", () => void accounts.reload());
   const { s, set } = useSettings();
+  // Only for "Turn on Gmail" below: a failed check just leaves the button out.
+  const unread = useAsync(() => api.mailUnread(), []);
+  useEvent<Unread[]>("mail:unread", (u) => unread.set(u));
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<boolean | "google">(false);
   const [editing, setEditing] = useState(false);
 
-  const addGoogle = async (hint?: string) => {
-    setBusy(hint ?? "new");
+  const signInAgain = async (hint: string) => {
+    setBusy(hint);
     setErr(null);
     try {
       await api.accountAdd(hint);
@@ -667,11 +670,17 @@ function AccountsSection() {
   const list = accounts.data ?? [];
   // Same choice the sync makes: the chosen account if it still exists, else the default one.
   const moneyAcct = list.find((a) => a.email === s["money.account"])?.email ?? list.find((a) => a.calendar_default)?.email ?? list[0]?.email;
-  const showForm = adding || (accounts.data !== undefined && list.length === 0);
+  // Open while there's no account. It stays open when the first one arrives,
+  // because the calendar or Google's last step may still follow.
+  const none = accounts.data !== undefined && list.length === 0;
+  useEffect(() => {
+    if (none) setAdding((open) => open || true);
+  }, [none]);
+  const showForm = adding || none;
 
   return (
     <Group title="Email accounts" note={`Mail, Calendar and the money ledger come from here. Passwords and calendar links stay in ${SECRET_STORE} on ${THIS_COMPUTER}.`}>
-      <Retry label="email settings" sources={[ready, accounts]} />
+      <Retry label="email settings" sources={[accounts]} />
       {list.map((a: Account) => (
         <div key={a.email} className="srow acct-row">
           <span className="acct-dot" style={{ background: a.color }} aria-hidden />
@@ -692,9 +701,14 @@ function AccountsSection() {
             </div>
           </div>
           {a.needs_auth && (
-            <button className="btn primary sm" onClick={() => void addGoogle(a.email)} disabled={!!busy}>
+            <button className="btn primary sm" onClick={() => void signInAgain(a.email)} disabled={!!busy}>
               {busy === a.email ? <Spinner size={14} /> : <RefreshCw />} Sign in again
             </button>
+          )}
+          {a.kind === "google" && !a.needs_auth && apisOff(unread.data?.find((u) => u.account === a.email)?.error) && (
+            <Act className="btn primary sm" run={() => api.googleApisOff(a.email).then((url) => (url ? openUrl(url) : undefined))}>
+              Turn on Gmail
+            </Act>
           )}
           {a.kind === "imap" && <CalendarLink email={a.email} has={a.has_calendar} onDone={() => void accounts.reload()} />}
           {!a.calendar_default && (a.kind === "google" || a.has_calendar) && (
@@ -712,6 +726,8 @@ function AccountsSection() {
       ))}
       {showForm ? (
         <AddAccount
+          key={String(adding === "google")}
+          google={adding === "google"}
           onAdded={() => {
             setAdding(false);
             void accounts.reload();
@@ -720,43 +736,40 @@ function AccountsSection() {
         />
       ) : (
         <div className="srow">
-          <button className="btn primary" onClick={() => setAdding(true)}>
-            <Plus /> Add email account
+          <button className="btn primary" onClick={() => setAdding("google")}>
+            <GoogleG /> Sign in with Google
+          </button>
+          <button className="btn" onClick={() => setAdding(true)}>
+            <Plus /> Add other email
           </button>
         </div>
       )}
       <div className="srow">
-        <span className="faint grow">Stuck? The setup guide walks you through adding Gmail step by step.</span>
+        <span className="faint grow">Prefer it in a bigger window?</span>
         <button className="btn ghost sm" onClick={() => setupOpen.set(true)}>
           Open the setup guide
         </button>
       </div>
       <details className="add-advanced">
-        <summary className="faint">Your Google key (for Sign in with Google)</summary>
-        <p className="faint srow-h">Gmail signs in through your own free Google key. Adding a Gmail account above walks you through it; you can also do it here.</p>
-        {ready.data === false || editing ? (
+        <summary className="faint">Use one Google key for every account (advanced)</summary>
+        <p className="faint srow-h">Sign in with Google makes a small key for each account by itself. If you'd rather make one key in your own Google Cloud project and use it for several accounts, this walks you through it.</p>
+        {editing ? (
           <>
             <GoogleKeyGuide
               email={list.find((a) => a.kind === "google")?.email ?? ""}
               onSaved={() => {
                 setEditing(false);
-                void ready.reload();
+                setAdding("google");
               }}
             />
-            {ready.data && (
-              <button className="btn ghost sm" onClick={() => setEditing(false)}>
-                Cancel
-              </button>
-            )}
+            <button className="btn ghost sm" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
           </>
         ) : (
           <div className="srow">
-            <button className="btn" onClick={() => void addGoogle()} disabled={!!busy}>
-              {busy === "new" ? <Spinner /> : <Plus />} {busy === "new" ? "Finish signing in in your browser…" : "Add Google account"}
-            </button>
-            <span className="grow" />
             <button className="btn ghost sm" onClick={() => setEditing(true)}>
-              Change Google app
+              Make or change my key
             </button>
           </div>
         )}

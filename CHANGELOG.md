@@ -6,6 +6,21 @@ Notable changes are summarized here. See the linked release notes for details.
 
 - **Allow or Deny Antigravity from the notch.** Turn on **Approve Antigravity from the notch** in Settings, or press Connect Antigravity in Agents. Commands, connected tools and file changes it would ask about show up on the notch, and your own rules in Antigravity still count. Tried with Antigravity's terminal version.
 
+## [0.3.40](docs/releases/v0.3.40.md)
+
+- **Sign in with Google is one button now,** on the notch, in Settings and in the tour. The first time, Google opens one page that's already filled in: tick, Continue, Download, and Aru does the rest. That replaces seven steps, and with it goes the "Google hasn't verified this app" page and the weekly sign-outs. After that it's one click. Accounts you already added stay as they are.
+- **Star and Share, at the top.** Two small buttons on the open notch and the main window. Star opens Aru's GitHub page. Share opens a post on X or LinkedIn that you finish yourself.
+- **Calendar: repeating events are right.** Ones that began years ago still show, and the clock change no longer moves or stretches them.
+- **Imported calendars** show extra and removed dates, and a reminder without an end no longer takes up an hour.
+- **Paste as** keeps vowel signs and accents in names.
+- **Linux:** **Environment variables are safer.** A save that fails changes nothing, a name your shell owns is refused, and shells with strict settings keep starting.
+- **Linux:** **Two apps with the same name are both listed,** and Aru says which is which.
+- **Linux:** **Startup apps lists only what really starts,** and shows the right file.
+- **Linux:** **The process list keeps look-alikes apart,** and shows apps under their right name.
+- **Mac:** **Apps show the right name** in Hong Kong Chinese and Serbian.
+- **Mac:** **The notch stays on its screen** when you unplug another one just like it.
+- **Mac:** **The battery says "Plugged in"** when it isn't charging.
+
 ## [0.3.39](docs/releases/v0.3.39.md)
 
 - **Kilo Code in Agents.** Its sessions show up by themselves, from the terminal and from its editor extensions. Turn on **Approve Kilo from the notch** in Settings to Allow or Deny what it asks.

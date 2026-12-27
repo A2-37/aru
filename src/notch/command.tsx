@@ -594,7 +594,7 @@ export function CommandBar(props: {
       { id: "act:vault", title: "Open Vault", words: ["obsidian", "notes"], icon: AppWindow, run: go("vault") },
       {
         id: "act:setup",
-        title: "Set up Gmail or add an email account",
+        title: "Sign in with Google or add another email",
         words: ["gmail", "add gmail", "add email", "add account", "email setup", "setup guide", "sign in with google", "connect email", "app password"],
         icon: Mail,
         run: go("setup"),

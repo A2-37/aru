@@ -55,6 +55,7 @@ export function AddAccount({
   onConnected,
   onCancel,
   first,
+  google: start,
 }: {
   /** After mail and the calendar step (added or skipped). */
   onAdded: (email: string) => void;
@@ -62,6 +63,8 @@ export function AddAccount({
   onConnected?: (email: string) => void;
   onCancel?: () => void;
   first?: boolean;
+  /** "Sign in with Google" was already pressed: go straight on. */
+  google?: boolean;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -98,6 +101,8 @@ export function AddAccount({
   // other way, one click away.
   const [way, setWay] = useState<"google" | "password">("google");
   const google = gmail && way === "google";
+  // Nothing typed yet: the Google button comes first, the address box second.
+  const blank = !email.trim();
   // One thing at a time: the password steps depend on whose address it is.
   const ask = emailOk && !google;
   // Pick the app password up from the clipboard as soon as it's copied.
@@ -176,22 +181,27 @@ export function AddAccount({
       }}
     >
       {first && <p className="muted">Mail, calendar and money come from your email. Everything stays on {THIS_COMPUTER}.</p>}
+      {/* One place in the tree for both, so typing an address doesn't restart it. */}
+      {(blank || google) && (
+        <GoogleSignIn
+          email={email}
+          start={start}
+          onAdded={(who) => {
+            onConnected?.(who);
+            onAdded(who);
+          }}
+        />
+      )}
+      {blank && <span className="or faint">or</span>}
       <label>
-        <span className="srow-l">Email</span>
-        <input className="field" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@gmail.com" autoComplete="email" spellCheck={false} autoFocus />
+        <span className="srow-l">{blank ? "Any other email" : "Email"}</span>
+        <input className="field" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@icloud.com, you@yahoo.com…" autoComplete="email" spellCheck={false} autoFocus={!start} />
       </label>
 
       {unsupported && <Notice>{unsupported}</Notice>}
 
       {google && (
         <>
-          <GoogleSignIn
-            email={email}
-            onAdded={(who) => {
-              onConnected?.(who);
-              onAdded(who);
-            }}
-          />
           <div className="row">
             <button type="button" className="link-btn faint" onClick={() => setWay("password")}>
               Other way: use a Gmail app password instead

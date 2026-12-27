@@ -132,6 +132,7 @@ import {
   Search as LSearch,
   Server as LServer,
   Settings as LSettings,
+  Share2 as LShare2,
   ShieldBan as LShieldBan,
   ShieldCheck as LShieldCheck,
   SkipBack as LSkipBack,
@@ -305,6 +306,7 @@ export const ScanText = /* @__PURE__ */ styled("ScanText", LScanText);
 export const Search = /* @__PURE__ */ styled("Search", LSearch);
 export const Server = /* @__PURE__ */ styled("Server", LServer);
 export const Settings = /* @__PURE__ */ styled("Settings", LSettings);
+export const Share2 = /* @__PURE__ */ styled("Share2", LShare2);
 export const ShieldBan = /* @__PURE__ */ styled("ShieldBan", LShieldBan);
 export const ShieldCheck = /* @__PURE__ */ styled("ShieldCheck", LShieldCheck);
 export const SkipBack = /* @__PURE__ */ styled("SkipBack", LSkipBack);

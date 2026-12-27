@@ -18,7 +18,21 @@ const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 pub const SCOPES: &str = "openid email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events";
+/// The key any account may use (the seven-step guide's, or an older Aru's).
 const CLIENT_SECRET_NAME: &str = "google.client";
+/// A key just made on Google's one-page setup, waiting for its first sign-in.
+/// Only the Google account that made it can use it, so that sign-in moves it
+/// to `google.client.<email>`.
+const NEW_CLIENT: &str = "google.client.new";
+
+fn own_client_name(email: &str) -> String {
+    format!("google.client.{}", email.trim().to_lowercase())
+}
+
+fn saved_client(name: &str) -> Option<Client> {
+    serde_json::from_str(&secrets::read(name)?).ok()
+}
+const NO_KEY: &str = "This account isn't set up with Google yet. Add it again in Settings, Email accounts.";
 pub const SIGN_IN_AGAIN: &str = "SIGN_IN_AGAIN";
 /// Google signed in but left out a permission Aru needs (a box left unticked
 /// on Google's consent page). The UI turns it into "tick every box".
@@ -44,11 +58,60 @@ pub struct Client {
     pub secret: String,
 }
 
+/// Where a sign-in's key came from, which says where it belongs afterwards.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum From {
+    New,
+    Own,
+    Shared,
+}
+
+/// Which key signs `email` in. A key made a moment ago (`fresh`) goes first.
+/// Otherwise an account keeps the one it already uses, and a waiting key is
+/// only for an account Aru doesn't have yet.
+fn pick_client(fresh: bool, has_account: bool, new: Option<Client>, own: Option<Client>, shared: Option<Client>) -> Option<(Client, From)> {
+    let new = new.map(|c| (c, From::New));
+    let own = own.map(|c| (c, From::Own));
+    let shared = shared.map(|c| (c, From::Shared));
+    if fresh {
+        new.or(own).or(shared)
+    } else if has_account {
+        own.or(shared).or(new)
+    } else {
+        own.or(new).or(shared)
+    }
+}
+
+fn client_for(state: &AppState, email: Option<&str>, fresh: bool) -> Option<(Client, From)> {
+    let email = email.map(str::trim).filter(|e| !e.is_empty());
+    let has_account = email.is_some_and(|e| accounts(state).iter().any(|a| a.eq_ignore_ascii_case(e)));
+    let own = email.and_then(|e| saved_client(&own_client_name(e)));
+    pick_client(fresh, has_account, saved_client(NEW_CLIENT), own, load_client())
+}
+
+/// Can this account (or, with no address, a new one) go straight to Google's
+/// sign-in page?
+pub fn client_ready(state: &AppState, email: Option<&str>) -> bool {
+    client_for(state, email, false).is_some()
+}
+
+fn accounts(state: &AppState) -> Vec<String> {
+    let Ok(db) = state.db.lock() else { return vec![] };
+    let Ok(mut q) = db.prepare("SELECT email FROM accounts") else { return vec![] };
+    let rows = q.query_map([], |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect());
+    rows.unwrap_or_default()
+}
+
+/// The ids of every key Aru already has. A second account's setup must not
+/// pick up the first one's file, which is still in Downloads.
+pub fn known_clients(state: &AppState) -> Vec<String> {
+    let own = accounts(state).into_iter().map(|a| own_client_name(&a));
+    own.chain([CLIENT_SECRET_NAME.into(), NEW_CLIENT.into()]).filter_map(|n| saved_client(&n)).map(|c| c.id).collect()
+}
+
 pub fn load_client() -> Option<Client> {
-    if let Some(raw) = secrets::read(CLIENT_SECRET_NAME) {
-        if let Ok(c) = serde_json::from_str::<Client>(&raw) {
-            return Some(c);
-        }
+    if let Some(c) = saved_client(CLIENT_SECRET_NAME) {
+        return Some(c);
     }
     let id = std::env::var("ARU_GOOGLE_CLIENT_ID").ok()?;
     let secret = std::env::var("ARU_GOOGLE_CLIENT_SECRET").ok()?;
@@ -77,12 +140,12 @@ pub fn parse_client_input(id_or_json: &str, secret: &str) -> Result<Client, Stri
 }
 
 /// The newest Google OAuth key file ("client_secret_<id>.json") downloaded
-/// in the last two hours, from the Downloads folder.
-pub fn find_downloaded_client() -> Option<Client> {
-    newest_client_in(&crate::system::controls::downloads_dir()?, Duration::from_secs(2 * 3600))
+/// in the last two hours, from the Downloads folder, leaving out `known` ids.
+pub fn find_downloaded_client(known: &[String]) -> Option<Client> {
+    newest_client_in(&crate::system::controls::downloads_dir()?, Duration::from_secs(2 * 3600), known)
 }
 
-fn newest_client_in(dir: &std::path::Path, max_age: Duration) -> Option<Client> {
+fn newest_client_in(dir: &std::path::Path, max_age: Duration, known: &[String]) -> Option<Client> {
     let now = std::time::SystemTime::now();
     let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
         .ok()?
@@ -98,11 +161,33 @@ fn newest_client_in(dir: &std::path::Path, max_age: Duration) -> Option<Client> 
         })
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.into_iter().find_map(|(_, p)| parse_client_input(&std::fs::read_to_string(p).ok()?, "").ok())
+    files
+        .into_iter()
+        .filter_map(|(_, p)| parse_client_input(&std::fs::read_to_string(p).ok()?, "").ok())
+        .find(|c| !known.contains(&c.id))
 }
 
-pub fn save_client(c: &Client) -> Result<(), String> {
-    secrets::write(CLIENT_SECRET_NAME, &serde_json::to_string(c).map_err(|e| e.to_string())?)
+fn save_as(name: &str, c: &Client) -> Result<(), String> {
+    secrets::write(name, &serde_json::to_string(c).map_err(|e| e.to_string())?)
+}
+
+/// `shared`: any account may use it. Otherwise it waits for the account that
+/// made it to sign in.
+pub fn save_client(c: &Client, shared: bool) -> Result<(), String> {
+    save_as(if shared { CLIENT_SECRET_NAME } else { NEW_CLIENT }, c)
+}
+
+/// Google's page that turns Gmail and Calendar on, for the project this
+/// account's key is in: a client id starts with its project's number.
+pub fn enable_apis_url(state: &AppState, email: &str) -> Option<String> {
+    let (c, _) = client_for(state, Some(email), false)?;
+    Some(enable_url(&c.id, email))
+}
+
+fn enable_url(client_id: &str, email: &str) -> String {
+    let project = client_id.split('-').next().filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let project = project.map(|p| format!("&project={p}")).unwrap_or_default();
+    format!("https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com{project}&authuser={}", enc(email))
 }
 
 fn rand_b64url(n: usize) -> String {
@@ -228,8 +313,9 @@ pub async fn add_account(
     state: &AppState,
     open: impl Fn(&str) -> Result<(), String>,
     hint: Option<String>,
+    fresh: bool,
 ) -> Result<String, String> {
-    let client = load_client().ok_or("Add your Google client ID in Settings first.")?;
+    let (client, from) = client_for(state, hint.as_deref(), fresh).ok_or(NO_KEY)?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}/");
@@ -243,7 +329,7 @@ pub async fn add_account(
 
     let resp = state
         .http
-        .post(TOKEN_URL)
+        .post(super::at(TOKEN_URL))
         .form(&[
             ("client_id", client.id.as_str()),
             ("client_secret", client.secret.as_str()),
@@ -272,7 +358,7 @@ pub async fn add_account(
         .ok_or("Google did not return a refresh token. Remove Aru at myaccount.google.com/permissions and try again.")?;
     let info: UserInfo = state
         .http
-        .get(USERINFO_URL)
+        .get(super::at(USERINFO_URL))
         .bearer_auth(&tok.access_token)
         .send()
         .await
@@ -281,6 +367,21 @@ pub async fn add_account(
         .await
         .map_err(|e| e.to_string())?;
     let email = info.email.to_lowercase();
+    // The sign-in only renews with the key it was made with, so the key goes first.
+    match from {
+        From::New => {
+            save_as(&own_client_name(&email), &client)?;
+            let _ = secrets::delete(NEW_CLIENT);
+        }
+        From::Own if hint.as_deref().is_some_and(|h| h.trim().eq_ignore_ascii_case(&email)) => {}
+        // Another account was picked on Google's page than the one asked for.
+        From::Own => save_as(&own_client_name(&email), &client)?,
+        From::Shared => {
+            if saved_client(&own_client_name(&email)).is_some() {
+                secrets::delete(&own_client_name(&email))?;
+            }
+        }
+    }
     secrets::write(&format!("google.rt.{email}"), &refresh)?;
     {
         let db = state.db.lock().map_err(|_| "database busy")?;
@@ -310,6 +411,11 @@ pub async fn add_account(
 
 pub fn remove_account(state: &AppState, email: &str) -> Result<(), String> {
     secrets::delete(&format!("google.rt.{email}"))?;
+    // Its key goes back to waiting, so adding the account again is one click.
+    if let Some(c) = saved_client(&own_client_name(email)) {
+        let _ = save_as(NEW_CLIENT, &c);
+        let _ = secrets::delete(&own_client_name(email));
+    }
     if let Ok(mut t) = state.tokens.lock() {
         t.remove(email);
     }
@@ -357,12 +463,14 @@ fn turnstile(email: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     each.get_or_insert_with(Default::default).entry(email.to_string()).or_default().clone()
 }
 
-/// The saved sign-in for `email` and Aru's own client.
+/// The saved sign-in for `email` and the key it was made with.
 #[cfg(not(test))]
 fn saved_sign_in(email: &str) -> Result<(Option<String>, Client), String> {
     // Read first: a locked keyring must not look like a missing sign-in.
     let saved = secrets::try_read(&format!("google.rt.{email}")).map_err(|_| secrets::unreadable())?;
-    Ok((saved, load_client().ok_or("Add your Google client ID in Settings first.")?))
+    let own = secrets::try_read(&own_client_name(email)).map_err(|_| secrets::unreadable())?;
+    let own = own.and_then(|raw| serde_json::from_str(&raw).ok());
+    Ok((saved, own.or_else(load_client).ok_or(NO_KEY)?))
 }
 #[cfg(test)]
 fn saved_sign_in(_email: &str) -> Result<(Option<String>, Client), String> {
@@ -468,13 +576,38 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aru-dl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.json"), "{}").unwrap();
-        assert!(newest_client_in(&dir, Duration::from_secs(60)).is_none());
+        assert!(newest_client_in(&dir, Duration::from_secs(60), &[]).is_none());
         let j = r#"{"installed":{"client_id":"9-z.apps.googleusercontent.com","client_secret":"GOCSPX-zyxwvutsrq"}}"#;
         std::fs::write(dir.join("client_secret_9-z.apps.googleusercontent.com.json"), j).unwrap();
-        let c = newest_client_in(&dir, Duration::from_secs(60)).expect("found");
+        let c = newest_client_in(&dir, Duration::from_secs(60), &[]).expect("found");
         assert_eq!(c.id, "9-z.apps.googleusercontent.com");
         assert_eq!(c.secret, "GOCSPX-zyxwvutsrq");
+        // A second account's setup waits for its own file.
+        assert!(newest_client_in(&dir, Duration::from_secs(60), &[c.id]).is_none());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn each_account_signs_in_with_its_own_key() {
+        let key = |id: &str| Some(Client { id: id.into(), secret: "s".into() });
+        let pick = |fresh, has, new, own, shared| pick_client(fresh, has, new, own, shared).map(|(c, _)| c.id);
+        // Signing in again never takes a key another account left waiting.
+        assert_eq!(pick(false, true, key("new"), None, key("shared")).unwrap(), "shared");
+        assert_eq!(pick(false, true, key("new"), key("own"), key("shared")).unwrap(), "own");
+        // A new account uses the key waiting for it, and setting one up again beats the old one.
+        assert_eq!(pick(false, false, key("new"), None, key("shared")).unwrap(), "new");
+        assert_eq!(pick(true, true, key("new"), key("own"), key("shared")).unwrap(), "new");
+        // Keys from older versions keep working, and with none it's the setup.
+        assert_eq!(pick(false, false, None, None, key("shared")).unwrap(), "shared");
+        assert!(pick(false, false, None, None, None).is_none());
+    }
+
+    #[test]
+    fn turns_apis_on_in_the_right_project() {
+        let u = enable_url("123456-abc.apps.googleusercontent.com", "sam+a@example.com");
+        assert!(u.contains("&project=123456&"), "{u}");
+        assert!(u.ends_with("authuser=sam%2Ba%40example.com"), "{u}");
+        assert!(!enable_url("odd.apps.googleusercontent.com", "a@b.c").contains("project="));
     }
 
     #[test]

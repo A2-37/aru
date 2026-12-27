@@ -1188,6 +1188,41 @@ await scenario("F02-new-event-over-tour", "fresh", async (page) => {
   return (await page.locator(".tour").count()) ? "the tour still covers the new event" : "";
 });
 
+// G01: Sign in with Google from nothing. The notch offers it, the main window
+// goes straight to Google's page, and the key landing in Downloads is enough
+// to finish. An account already set up needs no key, and an API Google left
+// off gets its one last step.
+await scenario("G01-google-on-the-notch", "w=notch&fresh", async (page) => {
+  await page.evaluate(() => window.__aruEmit("notch:hover", true));
+  await page.clock.runFor(1500);
+  const bay = page.getByRole("button", { name: /^Mail/ }).filter({ hasText: "Sign in with Google" }).first();
+  if (!(await bay.locator(".gline svg").count())) return "Home doesn't offer Sign in with Google";
+  await bay.click();
+  await page.clock.runFor(1500);
+  const button = page.getByRole("button", { name: "Sign in with Google", exact: true });
+  await button.waitFor({ timeout: 3000 });
+  return (await page.getByRole("button", { name: "Other email" }).count()) ? "" : "no way in for other mail";
+});
+await scenario("G01-google-first-time", "fresh", async (page) => {
+  await page.getByRole("button", { name: /Skip tour/ }).click();
+  await page.evaluate(() => window.__aruEmit("navigate", "setup:google"));
+  await page.getByText("Waiting for the download").waitFor({ timeout: 3000 });
+  await page.evaluate(() => { window.__aruKeyDownloaded = true; window.__aruApisOff = true; });
+  await page.clock.runFor(2000);
+  await page.getByText("One last press").waitFor({ timeout: 3000 });
+  await page.evaluate(() => { window.__aruApisOff = false; });
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByText("you@gmail.com is connected").waitFor({ timeout: 3000 });
+  return "";
+});
+await scenario("G01-google-in-settings", "", async (page) => {
+  await page.evaluate(() => window.__aruEmit("navigate", "settings"));
+  const button = page.getByRole("button", { name: "Sign in with Google", exact: true });
+  await button.click();
+  await page.waitForTimeout(300);
+  return (await page.getByText("Waiting for the download").count()) ? "asked for a new key although one is saved" : "";
+});
+
 // U01: Aru's own tooltips. Shown after a short rest, on screen, never in the
 // way of a click, and the title is back once the pointer leaves.
 await scenario("U01-tooltips", "", async (page) => {
@@ -1591,6 +1626,44 @@ await scenario("S03-look", "w=notch", async (page) => {
   const back = await seen();
   return back.icon === own.icon && back.font === own.font ? "" : "an unknown look doesn't fall back to Aru's own";
 });
+
+// S04: Star and Share, on the board and in the main window. They open the right
+// pages with the words filled in, and Escape closes only the little list.
+for (const [name, query] of [["S04-share-notch", "w=notch"], ["S04-share-window", ""]]) {
+  await scenario(name, query, async (page) => {
+    await page.evaluate(() => {
+      window.__opened = [];
+      const t = window.__TAURI_INTERNALS__, was = t.invoke;
+      t.invoke = (cmd, args, o) => {
+        if (cmd === "plugin:opener|open_url") window.__opened.push(String(args.url));
+        if (cmd === "clip_copy") return (window.__copied = args.text), Promise.resolve();
+        return was(cmd, args, o);
+      };
+      window.__aruEmit("notch:hover", true);
+    });
+    const share = page.getByRole("button", { name: "Share Aru", exact: true });
+    const list = page.getByRole("group", { name: "Share Aru on" });
+    await page.getByRole("button", { name: "Star Aru on GitHub" }).click();
+    await share.click();
+    await list.waitFor();
+    await page.screenshot({ path: `${OUT}/${name}-open.png` });
+    await page.keyboard.press("Escape");
+    if (await list.count()) return "Escape left the list open";
+    if (!(await share.isVisible())) return "Escape closed more than the list";
+    for (const to of ["X (Twitter)", "LinkedIn"]) {
+      await share.click();
+      await list.getByRole("button", { name: to }).click();
+    }
+    await page.getByText("Copied too").waitFor();
+    await page.screenshot({ path: `${OUT}/${name}-note.png` });
+    const [star, x, linkedin] = await page.evaluate(() => window.__opened);
+    const copied = await page.evaluate(() => window.__copied);
+    if (star !== "https://github.com/aryamthecodebreaker/aru") return `Star opened ${star}`;
+    if (!x?.startsWith("https://x.com/intent/post?") || !linkedin?.startsWith("https://www.linkedin.com/feed/?")) return `Share opened ${x} and ${linkedin}`;
+    if (!copied?.startsWith("Hi! Aru is") || new URL(x).searchParams.get("text") !== copied) return `the words differ: ${copied}`;
+    return "";
+  });
+}
 
 // S02: Resize, at the top of Settings, changes the notch's size and puts it back.
 await scenario("S02-resize", "", async (page) => {
