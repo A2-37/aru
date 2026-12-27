@@ -48,7 +48,7 @@ const ALERTS: { kind: string; label: string; hint: string }[] = [
 ];
 
 /** The groups, in page order: the list down the side jumps to each. */
-const ALL_SECTIONS = ["Email accounts", "Notch", "Look", "Command bar", "Features", "Alerts", "App notifications", "Claude Code", "Codex", "Copilot, OpenCode, Kilo", "Weather", "Timers", "Water", "Privacy", "Clipboard", "Aru"] as const;
+const ALL_SECTIONS = ["Email accounts", "Notch", "Look", "Command bar", "Features", "Alerts", "App notifications", "Claude Code", "Codex", "Other agents", "Weather", "Timers", "Water", "Privacy", "Clipboard", "Aru"] as const;
 type Section = (typeof ALL_SECTIONS)[number];
 /** Only Windows lets Aru read other apps' notifications. */
 const SECTIONS = ALL_SECTIONS.filter((x) => x !== "App notifications" || !(IS_MAC || IS_LINUX));
@@ -237,7 +237,7 @@ export function SettingsView() {
           </Row>
         </Group>
 
-        <Group title="Copilot, OpenCode, Kilo" note={`Sessions show up by themselves, read from each app's own files. Approving from the notch adds one small file to that app's folder, which talks only to Aru on ${THIS_COMPUTER}. Switching it off removes the file.`}>
+        <Group title="Other agents" note={`Sessions show up by themselves, read from each app's own files. Approving from the notch adds one small file to that app's folder, which talks only to Aru on ${THIS_COMPUTER}. Switching it off removes the file.`}>
           <Row label="Approve Copilot from the notch" hint={copilot.err ?? (copilot.on ? `${linkNote("copilot")} Copilot asks in its own window if you don't answer in time.` : "Allow or Deny Copilot CLI's permission requests on the notch.")}>
             <Switch on={copilot.on} onChange={copilot.set} label="Approve Copilot from the notch" />
           </Row>
