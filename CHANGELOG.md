@@ -4,7 +4,25 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+## [0.3.39](docs/releases/v0.3.39.md)
+
 - **Kilo Code in Agents.** Its sessions show up by themselves, from the terminal and from its editor extensions. Turn on **Approve Kilo from the notch** in Settings to Allow or Deny what it asks.
+- **Bulk rename does exactly what you saw.** A file that arrives after the preview isn't renamed, Undo never moves another file that took the old name, and Aru says so when there are too many files.
+- **Tidy JSON keeps everything,** long numbers and repeated keys included.
+- **Clean links only takes out the tracking.** The rest of the link stays exactly as it was.
+- **Quick look** reads tables with semicolons or commas in quotes, and says when there are more rows.
+- **Vault search shows the words you looked for,** also far along a long line and in deep folders.
+- **Linux:** **Environment variables and Command helper never touch what isn't Aru's.** An empty profile of your own stays, and so do lines that only look like Aru's.
+- **Linux:** **Aru's start-up entry keeps your changes** when Aru has moved to another place.
+- **Linux:** **Command helper only suggests packages your system has,** on Ubuntu, Debian and Alpine.
+- **Linux:** **The media buttons act on the player you see,** also without `gdbus`.
+- **Linux:** **Volume, brightness, Bluetooth, dark mode and window tools come back by themselves** when the sound server, Bluetooth or your window manager starts late or restarts.
+- **Linux:** **Apps show the right name and icon** in your language, and the battery is right with two batteries.
+- **Linux:** **"What's using this file" finds more,** also a file that is open under another name.
+- **Mac:** **Window tools move the right window,** with several open or on a second screen, and say what couldn't be moved.
+- **Mac:** **The microphone gets its own level back** after you switch to another one.
+- **Mac:** **AirPods and other earbuds** warn when one of them is low, and show the case by itself.
+- **Mac:** **A mouse or keyboard that connects later** shows its battery too.
 
 ## [0.3.38](docs/releases/v0.3.38.md)
 
