@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Star and Share, at the top.** Two small buttons on the open notch and the main window. Star opens Aru's GitHub page. Share opens a post on X or LinkedIn that you finish yourself.
+
 ## [0.3.39](docs/releases/v0.3.39.md)
 
 - **Kilo Code in Agents.** Its sessions show up by themselves, from the terminal and from its editor extensions. Turn on **Approve Kilo from the notch** in Settings to Allow or Deny what it asks.

@@ -54,7 +54,7 @@ const NAMES = Object.fromEntries(
   Rocket rocket-launch             RotateCcw arrow-counter-clockwise Ruler ruler
   Save floppy-disk                 Scaling resize                   ScanText scan
   Search magnifying-glass          Server hard-drives               Settings gear-six
-  ShieldBan shield-slash           ShieldCheck shield-check         SkipBack skip-back
+  Share2 share-network             ShieldBan shield-slash           ShieldCheck shield-check         SkipBack skip-back
   SkipForward skip-forward         SlidersHorizontal sliders-horizontal Smile smiley
   Snowflake snowflake              Sparkles sparkle                 Square square
   SquareTerminal terminal-window   Star star                        StickyNote note
