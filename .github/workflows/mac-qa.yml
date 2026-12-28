@@ -206,7 +206,8 @@ jobs:
           rm -rf "$HOME/Library/Application Support/dev.aru.app" "$HOME/Library/WebKit/dev.aru.app" "$HOME/Library/WebKit/aru" "$settings"
           mkdir -p "$HOME/.claude"
           open /Applications/Aru.app; sleep 15
-          for i in 1 2 3 4; do press "Next" 20; sleep 1.5; done
+          # The right arrow is the tour's Next.
+          for i in 1 2 3 4; do ui key 124; sleep 1.5; done
           screencapture -x shots/61-tour-connect.png
           press "Connect Claude Code" 10
           for i in $(seq 1 10); do grep -q PermissionRequest "$settings" 2>/dev/null && break; sleep 1; done

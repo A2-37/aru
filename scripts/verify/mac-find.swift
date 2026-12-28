@@ -7,10 +7,15 @@ import Vision
 
 let words = CommandLine.arguments[2]
 guard let image = NSImage(contentsOfFile: CommandLine.arguments[1])?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(2) }
+// Three times as large: on an ordinary screen small words are missed otherwise.
+let w = image.width * 3, h = image.height * 3
+let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+canvas.interpolationQuality = .high
+canvas.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
 let look = VNRecognizeTextRequest()
 look.recognitionLevel = .accurate
 look.usesLanguageCorrection = false
-try VNImageRequestHandler(cgImage: image).perform([look])
+try VNImageRequestHandler(cgImage: canvas.makeImage()!).perform([look])
 let screen = NSScreen.screens[0].frame
 // A button's own words first: "Next" is also a word in a sentence.
 let seen = (look.results ?? []).compactMap { r in r.topCandidates(1).first.map { (r, $0) } }
