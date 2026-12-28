@@ -111,6 +111,13 @@ for i in 1 2; do
   for p in no_blur noblur; do hyprctl getprop "title:^(Aru.notch)$" $p; done | grep -qx true || fail "Hyprland blurs around the notch after a reload"
   n=$(changed "5-after-$i" "6-reloaded-$i" $below); [ "$n" -lt 200 ] || fail "the desktop changed under the pill after a reload ($n pixels)"
 done
+# Hyprland sometimes misses that the notch is shown again after the bar (seen
+# in one of a hundred runs). Taken off the screen in that moment, it must
+# come back by itself.
+"$aru" --command-bar; sleep 2; say "k !" .8
+xdotool search --name '^Aru notch$' windowunmap; sleep 3; shot 7-lost
+n=$(changed 0-before 7-lost 240x30+240+0); [ "$n" -gt 1500 ] || fail "the notch went off the screen and stayed away ($n pixels)"
+under "after it came back"
 say "1200 800 again" 1; say "k ." 1
 [ "$(cat /tmp/typed)" = okok ] || fail "typing went to the wrong place: the app got \"$(cat /tmp/typed)\""
 

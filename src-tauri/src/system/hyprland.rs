@@ -112,6 +112,11 @@ pub fn take_pointer(on: bool) -> bool {
     was == 0
 }
 
+/// Hyprland answers, and knows of no notch on screen.
+pub fn notch_missing() -> bool {
+    ask(&format!("getprop title:{NOTCH} no_focus")).is_some_and(|a| a.contains("window not found"))
+}
+
 /// A window that appears anew has forgotten it.
 pub fn forget_pointer() {
     TOLD.store(0, Ordering::SeqCst);

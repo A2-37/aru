@@ -116,6 +116,30 @@ fn appear_as(gw: &gtk::ApplicationWindow, kind: WindowTypeHint) {
     }
     gw.show();
     hyprland::forget_pointer();
+    if hyprland::here() {
+        come_back(gw, &[400, 800, 1500]);
+    }
+}
+
+/// Now and then Hyprland misses that a window hidden for an instant is shown
+/// again: Aru runs, and no notch is left. So look a few times, and show it once
+/// more, with a pause it can't miss.
+fn come_back(gw: &gtk::ApplicationWindow, look_after: &'static [u64]) {
+    let after = |ms, f: Box<dyn FnOnce()>| gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(ms), f);
+    let Some((&wait, later)) = look_after.split_first() else { return };
+    let gw = gw.clone();
+    after(wait, Box::new(move || {
+        if !gw.is_visible() || !hyprland::notch_missing() {
+            return come_back(&gw, later);
+        }
+        crate::life::log("notch: Hyprland lost it, showing it again");
+        gw.hide();
+        after(100, Box::new(move || {
+            gw.show();
+            hyprland::forget_pointer();
+            come_back(&gw, later);
+        }));
+    }));
 }
 
 /// Under X11's rules a window like this only gets keys by grabbing them,

@@ -373,22 +373,30 @@ export function convert(src: string, rates: Rates | null, home = homeCurrency())
 
 // --------------------------------------------------------------- time zones
 
-const ZONES = words<string>({
-  // abbreviations
-  ist: "Asia/Kolkata", india: "Asia/Kolkata",
-  pst: "America/Los_Angeles", pdt: "America/Los_Angeles", pt: "America/Los_Angeles", pacific: "America/Los_Angeles",
+// Real abbreviations; these are the only typed words shown in capitals.
+const ZONE_ABBRS = words<string>({
+  ist: "Asia/Kolkata",
+  pst: "America/Los_Angeles", pdt: "America/Los_Angeles", pt: "America/Los_Angeles",
   mst: "America/Denver", mdt: "America/Denver", mt: "America/Denver",
-  cst: "America/Chicago", cdt: "America/Chicago", ct: "America/Chicago", central: "America/Chicago",
-  est: "America/New_York", edt: "America/New_York", et: "America/New_York", eastern: "America/New_York",
+  cst: "America/Chicago", cdt: "America/Chicago", ct: "America/Chicago",
+  est: "America/New_York", edt: "America/New_York", et: "America/New_York",
   utc: "UTC", gmt: "UTC", z: "UTC",
-  bst: "Europe/London", uk: "Europe/London", britain: "Europe/London", england: "Europe/London",
+  bst: "Europe/London", uk: "Europe/London",
   cet: "Europe/Paris", cest: "Europe/Paris", eet: "Europe/Athens",
-  jst: "Asia/Tokyo", japan: "Asia/Tokyo", kst: "Asia/Seoul", korea: "Asia/Seoul",
-  sgt: "Asia/Singapore", hkt: "Asia/Hong_Kong", china: "Asia/Shanghai",
+  jst: "Asia/Tokyo", kst: "Asia/Seoul",
+  sgt: "Asia/Singapore", hkt: "Asia/Hong_Kong",
   aest: "Australia/Sydney", aedt: "Australia/Sydney", awst: "Australia/Perth",
   nzst: "Pacific/Auckland", nzdt: "Pacific/Auckland",
-  pkt: "Asia/Karachi", pakistan: "Asia/Karachi", npt: "Asia/Kathmandu", nepal: "Asia/Kathmandu",
-  gst: "Asia/Dubai", uae: "Asia/Dubai", wib: "Asia/Jakarta", brt: "America/Sao_Paulo", brazil: "America/Sao_Paulo",
+  pkt: "Asia/Karachi", npt: "Asia/Kathmandu",
+  gst: "Asia/Dubai", uae: "Asia/Dubai", wib: "Asia/Jakarta", brt: "America/Sao_Paulo",
+});
+
+const ZONES = words<string>({
+  ...ZONE_ABBRS,
+  // spelled-out names of regions and countries: shown in title case
+  india: "Asia/Kolkata", pacific: "America/Los_Angeles", central: "America/Chicago", eastern: "America/New_York",
+  britain: "Europe/London", england: "Europe/London", japan: "Asia/Tokyo", korea: "Asia/Seoul", china: "Asia/Shanghai",
+  pakistan: "Asia/Karachi", nepal: "Asia/Kathmandu", brazil: "America/Sao_Paulo",
   germany: "Europe/Berlin", france: "Europe/Paris", spain: "Europe/Madrid", italy: "Europe/Rome", netherlands: "Europe/Amsterdam",
   // cities people say that aren't an IANA city name
   "new york": "America/New_York", ny: "America/New_York", nyc: "America/New_York", boston: "America/New_York", miami: "America/New_York",
@@ -403,6 +411,7 @@ const ZONES = words<string>({
   "abu dhabi": "Asia/Dubai", "tel aviv": "Asia/Jerusalem", munich: "Europe/Berlin", zurich: "Europe/Zurich",
   "mexico city": "America/Mexico_City", "buenos aires": "America/Argentina/Buenos_Aires", "cape town": "Africa/Johannesburg",
   "kuala lumpur": "Asia/Kuala_Lumpur", "ho chi minh": "Asia/Ho_Chi_Minh", saigon: "Asia/Ho_Chi_Minh", melbourne: "Australia/Melbourne",
+  kathmandu: "Asia/Kathmandu", hanoi: "Asia/Ho_Chi_Minh", hawaii: "Pacific/Honolulu", honolulu: "Pacific/Honolulu",
   "local": "local", here: "local", me: "local",
 });
 
@@ -424,7 +433,8 @@ function ianaCities(): Map<string, string> {
 
 /** "tokyo" -> "Asia/Tokyo", "ist" -> "Asia/Kolkata", "local" -> "local". */
 export function zoneOf(s: string): string | null {
-  const k = s.trim().toLowerCase().replace(/\s+time$/, "").replace(/[.,]$/, "");
+  // "são paulo" -> "sao paulo": ZONES and the city list are plain ASCII.
+  const k = s.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+time$/, "").replace(/[.,]$/, "");
   if (!k) return null;
   if (ZONES[k]) return ZONES[k];
   const country = countryZone(k);
@@ -478,8 +488,8 @@ function dayKey(ms: number, zone: string): string {
 function placeName(zone: string, typed: string): string {
   if (zone === "local") return "here";
   const t = typed.trim();
-  if (/^[a-z]{2,5}$/i.test(t) && ZONES[t.toLowerCase()] && t.length <= 4) return t.toUpperCase();
-  if (/^(us|usa|uk|uae|nz|hk|ksa|prc)$/i.test(t)) return t.toUpperCase();
+  if (ZONE_ABBRS[t.toLowerCase()]) return t.toUpperCase();
+  if (/^(us|usa|uk|uae|nz|hk|ksa|prc|ny|nyc|dc|sf|la)$/i.test(t)) return t.toUpperCase();
   // Uppercase after spaces and punctuation, not after diacritics inside a word.
   if (ZONES[t.toLowerCase()] || countryZone(t) || ianaCities().has(t.toLowerCase())) return t.replace(/(^|[^\p{L}\p{N}])(\p{L})/gu, (_, before, letter) => before + letter.toUpperCase());
   return zone.split("/").pop()!.replace(/_/g, " ");
@@ -526,7 +536,7 @@ export function zoneAnswer(src: string, now = Date.now()): Converted | null {
     return { title: `${clock(now, z)}${dayNote(now, "local", z)}`, sub: `In ${placeName(z, typed)}, ${ahead}`, copy: clock(now, z) };
   }
   // The time now, from one place to another: "india to usa", "now ist to pst".
-  const pair = /^(?:now\s+|time\s+)?([a-z][a-z .]*?)\s+(?:time\s+)?(?:to|in|into|vs|->|→)\s+([a-z][a-z .]*?)(?:\s+time)?$/i.exec(text);
+  const pair = /^(?:now\s+|time\s+)?(\p{L}[\p{L}\p{M} .]*?)\s+(?:time\s+)?(?:to|in|into|vs|->|→)\s+(\p{L}[\p{L}\p{M} .]*?)(?:\s+time)?$/iu.exec(text);
   if (pair) {
     const a = zoneOf(pair[1]);
     const b = zoneOf(pair[2]);
@@ -543,14 +553,14 @@ export function zoneAnswer(src: string, now = Date.now()): Converted | null {
     }
   }
   // A time somewhere, turned into another zone (default: here).
-  const m = /^(\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\.?)?|noon|midnight)\s+(?:in\s+)?([a-z][a-z/_ .]*?)?(?:\s+(?:to|in|into|=|->|→)\s+([a-z][a-z/_ .]*))?$/i.exec(text);
+  const m = /^(\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\.?)?|noon|midnight)\s+(?:in\s+)?(\p{L}[\p{L}\p{M}/_ .]*?)?(?:\s+(?:to|in|into|=|->|→)\s+(\p{L}[\p{L}\p{M}/_ .]*))?$/iu.exec(text);
   if (!m) return null;
   const hm = parseClock(m[1]);
   if (!hm) return null;
   const fromTyped = m[2]?.trim() ?? "";
   const toTyped = m[3]?.trim() ?? "";
   // "9am in sf" means: 9am here, in SF. "5pm london" means: London's 5pm, here.
-  const inOnly = /\bin\s+[a-z]/i.test(text.slice(m[1].length)) && !toTyped;
+  const inOnly = /\bin\s+\p{L}/iu.test(text.slice(m[1].length)) && !toTyped;
   let from: string | null;
   let to: string | null;
   if (inOnly) {
