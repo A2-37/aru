@@ -6,6 +6,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 - **See what's running on your computer (Windows).** A new panel, What's running, lists every program in plain words with who made it, what starts by itself and what joined that list lately, and what is using your microphone, camera or internet. Odd things are marked "worth a look" with the reason. It isn't an antivirus, it only looks while it's open, and nothing leaves your computer.
 - **Linux:** **Less work while nobody's at the computer.** New readings on the closed notch change in place instead of sliding in. On a computer without a graphics card, Aru's idle processor use fell from about 8% of one core to under 2%.
+- **Emoji show up right away.** On Windows the panel froze for up to a few seconds the first time while it checked every emoji. The first ones now show at once, and they're a little bigger.
+- **Names for icons, by keyboard too.** Tab to an icon in the open notch to see its name. The emoji groups show theirs as quickly.
 
 ## [0.3.44](docs/releases/v0.3.44.md)
 
