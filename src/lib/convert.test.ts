@@ -83,6 +83,12 @@ describe("time zones", () => {
     expect(zoneOf("lisbon")).toBe("Europe/Lisbon");
     expect(zoneOf("nowhere")).toBeNull();
   });
+  it("finds accented and older city names", () => {
+    expect(zoneOf("são paulo")).toBe("America/Sao_Paulo");
+    expect(zoneOf("kathmandu")).toBe("Asia/Kathmandu");
+    expect(zoneOf("hanoi")).toBe("Asia/Ho_Chi_Minh");
+    expect(zoneOf("hawaii")).toBe("Pacific/Honolulu");
+  });
   it("knows offsets", () => {
     expect(offsetMin("Asia/Kolkata", NOW)).toBe(330);
     expect(offsetMin("America/New_York", NOW)).toBe(-300);

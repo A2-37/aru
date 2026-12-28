@@ -403,6 +403,7 @@ const ZONES = words<string>({
   "abu dhabi": "Asia/Dubai", "tel aviv": "Asia/Jerusalem", munich: "Europe/Berlin", zurich: "Europe/Zurich",
   "mexico city": "America/Mexico_City", "buenos aires": "America/Argentina/Buenos_Aires", "cape town": "Africa/Johannesburg",
   "kuala lumpur": "Asia/Kuala_Lumpur", "ho chi minh": "Asia/Ho_Chi_Minh", saigon: "Asia/Ho_Chi_Minh", melbourne: "Australia/Melbourne",
+  kathmandu: "Asia/Kathmandu", hanoi: "Asia/Ho_Chi_Minh", hawaii: "Pacific/Honolulu", honolulu: "Pacific/Honolulu",
   "local": "local", here: "local", me: "local",
 });
 
@@ -424,7 +425,8 @@ function ianaCities(): Map<string, string> {
 
 /** "tokyo" -> "Asia/Tokyo", "ist" -> "Asia/Kolkata", "local" -> "local". */
 export function zoneOf(s: string): string | null {
-  const k = s.trim().toLowerCase().replace(/\s+time$/, "").replace(/[.,]$/, "");
+  // "são paulo" -> "sao paulo": ZONES and the city list are plain ASCII.
+  const k = s.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+time$/, "").replace(/[.,]$/, "");
   if (!k) return null;
   if (ZONES[k]) return ZONES[k];
   const country = countryZone(k);
