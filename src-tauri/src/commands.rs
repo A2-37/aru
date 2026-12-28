@@ -1519,8 +1519,8 @@ pub async fn procs_snapshot() -> R<procs::Snapshot> {
 }
 
 #[tauri::command]
-pub async fn procs_end(pids: Vec<u32>) -> R<usize> {
-    blocking(move || procs::end(&pids)).await?
+pub async fn procs_end(pids: Vec<u32>, file: Option<String>) -> R<usize> {
+    blocking(move || procs::end(&pids, file.as_deref())).await?
 }
 
 #[tauri::command]

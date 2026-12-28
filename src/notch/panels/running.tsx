@@ -55,7 +55,8 @@ function useLook() {
     let timer = 0;
     let turn = 0;
     // Whose makers are still being checked, so the list needs asking for again.
-    let unsure = true;
+    // Not before the first list is here, or it would be made twice.
+    let unsure = false;
     const go = async () => {
       window.clearTimeout(timer);
       const mine = ++turn;
@@ -96,7 +97,11 @@ function useLook() {
         localStorage.setItem(SEEN, JSON.stringify(met));
         setSeen(met);
       },
-      (e) => !gone && setStartersErr(errText(e)),
+      (e) => {
+        if (gone) return;
+        unsure = true;
+        setStartersErr(errText(e));
+      },
     );
     return () => {
       gone = true;
@@ -153,7 +158,7 @@ export function RunningPanel({ go }: PanelProps) {
   const end = (p: Program) => {
     setFailed(null);
     api
-      .procsEnd(p.pids)
+      .procsEnd(p.pids, p.file)
       .then(() => {
         setNote(`Ended ${p.name}.`);
         window.setTimeout(refresh, 500);
@@ -239,14 +244,17 @@ function OddCard({ o, say, show, end }: { o: Odd } & OddActions) {
 }
 
 function EndButton({ p, end }: { p: Program; end: (p: Program) => void }) {
-  const [sure, setSure] = useState(false);
+  // The one that was clicked, by when it started. If it closed and was opened
+  // again meanwhile, that is another one, and needs asking about again.
+  const [asked, setAsked] = useState<number | null>(null);
+  const sure = asked === p.since;
   useEffect(() => {
-    if (!sure) return;
-    const id = window.setTimeout(() => setSure(false), 4000);
+    if (asked === null) return;
+    const id = window.setTimeout(() => setAsked(null), 4000);
     return () => window.clearTimeout(id);
-  }, [sure]);
+  }, [asked]);
   return (
-    <button className={`btn sm ${sure ? "danger" : "ghost"}`} onClick={() => (sure ? (setSure(false), end(p)) : setSure(true))}>
+    <button className={`btn sm ${sure ? "danger" : "ghost"}`} onClick={() => (sure ? (setAsked(null), end(p)) : setAsked(p.since))}>
       <X /> {sure ? "Sure? End it" : "End task"}
     </button>
   );

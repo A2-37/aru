@@ -323,6 +323,12 @@ await scenario("Y02-day-ticket", "w=notch", async (page) => {
   await page.getByRole("button", { name: "Save picture" }).click();
   await page.getByText("Saved in Pictures").waitFor({ timeout: 3000 });
   await page.screenshot({ path: `${OUT}/ticket.png` });
+  // Left open, it keeps up with the day.
+  await page.evaluate(() => (window.__aruScreen = 7 * 3600));
+  await page.clock.runFor(61_000);
+  await page.waitForTimeout(200);
+  const later = await page.locator(".tkt canvas").getAttribute("aria-label");
+  if (!/At the screen: 7h/.test(later)) return `left open, the ticket still says "${later}"`;
 });
 await scenario("Y02-day-ticket-empty", "w=notch&fresh", async (page) => {
   await page.evaluate(() => window.__aruEmit("notch:hover", true));
@@ -1612,8 +1618,22 @@ await check("W09-whats-running", async (page) => {
   await page.waitForTimeout(150);
   if ((await worth.locator(".run-odd").count()) !== 3) return "not pointed out again";
   // Ending asks first.
+  // Three seconds after a look, so the next one comes while it is still asking.
+  const looks = () => page.evaluate(() => window.__aruCalls.running_look);
+  for (let i = 0, n = await looks(); i < 80 && (await looks()) === n; i++) await page.clock.runFor(100);
+  await page.waitForTimeout(100);
+  await page.clock.runFor(3000);
   await first.getByRole("button", { name: "End task" }).click();
   if (await page.evaluate(() => window.__aruEnded)) return "ended without asking";
+  // Closed and opened again before the second click: that's another one, so it asks again.
+  await page.evaluate(() => (window.__aruReopened = true));
+  await page.clock.runFor(2500);
+  await page.waitForTimeout(200);
+  if (!(await first.getByRole("button", { name: "End task" }).count())) return "still sure about one that was opened again";
+  await page.evaluate(() => (window.__aruReopened = false));
+  await page.clock.runFor(5000);
+  await page.waitForTimeout(200);
+  await first.getByRole("button", { name: "End task" }).click();
   await first.getByRole("button", { name: "Sure? End it" }).click();
   await page.waitForTimeout(150);
   if (String(await page.evaluate(() => window.__aruEnded)) !== "6660") return "ended something else";
@@ -1625,6 +1645,7 @@ await check("W09-whats-running", async (page) => {
   if (await page.getByText("Windows Update").count()) return "Microsoft's own aren't folded away";
   await page.getByRole("button", { name: "Mic, camera, internet" }).click();
   if ((await page.getByRole("region", { name: "Microphone and camera now" }).getByRole("listitem").count()) !== 2) return "microphone and camera use is missing";
+  if (await page.evaluate(() => window.__aruTwice)) return "reads everything that starts by itself twice at once";
   // Closed, it stops looking.
   await page.evaluate(() => window.__aruEmit("notch:hover", false));
   await page.clock.runFor(3000);
