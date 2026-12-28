@@ -257,6 +257,11 @@ fn hook_path(root: &Path) -> PathBuf {
     root.join("hooks").join("aru.json")
 }
 
+/// Whether it has been run on this computer.
+pub fn here() -> bool {
+    root().is_some_and(|r| r.is_dir())
+}
+
 /// Add Aru's hook file. Nobody else's file is touched.
 pub fn connect(exe: &str) -> Result<(), String> {
     connect_in(&root().ok_or("home folder not found")?, exe)

@@ -1057,6 +1057,25 @@ fn heard_codex(app: &AppHandle) {
     let _ = app.emit("settings:changed", (CODEX_HEARD, "1"));
 }
 
+/// Set to "1" when an agent was just connected. Sessions open by then don't
+/// ask here, and the board says so until a newer one is heard.
+pub fn fresh_key(tool: &str) -> String {
+    format!("agents.{tool}_fresh")
+}
+
+fn heard_link(app: &AppHandle, tool: &str) {
+    let key = fresh_key(tool);
+    if setting(app, &key).as_deref() != Some("1") {
+        return;
+    }
+    {
+        let st = app.state::<AppState>();
+        let Ok(db) = st.db.lock() else { return };
+        let _ = crate::db::set_setting(&db, &key, "0");
+    }
+    let _ = app.emit("settings:changed", (key, "0"));
+}
+
 pub fn hold_secs(app: &AppHandle) -> u64 {
     setting(app, "agents.hold").and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_HOLD).clamp(10, 300)
 }
@@ -1561,6 +1580,9 @@ fn handle(app: &AppHandle, mut stream: TcpStream, token: &str, unproved: Unprove
     if (who.plugged() || who == Who::Antigravity) && !approve_on_for(app, who.id()) {
         respond(&mut stream, "200 OK", "");
         return;
+    }
+    if !matches!(who, Who::Claude | Who::Codex) {
+        heard_link(app, who.id());
     }
     let ev = match who {
         Who::Copilot => crate::copilot::request(&ev),

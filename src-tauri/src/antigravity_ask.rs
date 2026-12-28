@@ -354,13 +354,22 @@ fn hooks_path(home: &Path) -> PathBuf {
     home.join(".gemini").join("config").join("hooks.json")
 }
 
+/// Whether it has been run on this computer.
+pub fn here() -> bool {
+    home().is_some_and(|h| here_in(&h))
+}
+
+fn here_in(home: &Path) -> bool {
+    ANTIGRAVITY_HOMES.iter().any(|d| home.join(".gemini").join(d).is_dir())
+}
+
 /// Add Aru's group to Antigravity's hooks.json. The others stay as they are.
 pub fn connect(exe: &str) -> Result<(), String> {
     connect_in(&home().ok_or("home folder not found")?, exe, cfg!(windows))
 }
 
 fn connect_in(home: &Path, exe: &str, windows: bool) -> Result<(), String> {
-    if !ANTIGRAVITY_HOMES.iter().any(|d| home.join(".gemini").join(d).is_dir()) {
+    if !here_in(home) {
         return Err("Antigravity isn't set up on this computer yet. Install it, run it once, then try again.".into());
     }
     crate::usage::change_hooks(&hooks_path(home), "Antigravity", |hooks| {

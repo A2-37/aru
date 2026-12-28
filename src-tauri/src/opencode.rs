@@ -232,10 +232,15 @@ fn plugin_path(app: &str, home: &Path) -> PathBuf {
     config_dir(app, home).join("plugins").join("aru.js")
 }
 
+/// Whether it has been run on this computer.
+pub fn here(app: &str) -> bool {
+    crate::antigravity::home().is_some_and(|home| config_dir(app, &home).is_dir() || data_dir(app, &home).is_dir())
+}
+
 /// Put Aru's plugin into the app's plugin folder.
 pub fn connect(app: &str, aru_data: &Path) -> Result<(), String> {
     let home = crate::antigravity::home().ok_or("home folder not found")?;
-    if !config_dir(app, &home).is_dir() && !data_dir(app, &home).is_dir() {
+    if !here(app) {
         return Err(format!("{} isn't set up on this computer yet. Install it, run it once, then try again.", name(app)));
     }
     crate::agent_apps::put_file(&plugin_path(app, &home), &plugin(app, &crate::agents::token_file(aru_data)))

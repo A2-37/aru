@@ -850,7 +850,13 @@ await scenario("P05-copilot-and-opencode", "w=notch&fixture=more-agents", async 
   await ask.getByRole("button", { name: "Allow once" }).click();
   await ask.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Connect Copilot" }).click();
-  await page.getByText("Works in Copilot sessions you start from now on.").waitFor();
+  await page.getByText("Works in Copilot sessions you start from now on. Restart the ones already open.").waitFor();
+  // Said until a newer session is heard, not only until the board closes.
+  await openBoard(page, "Home");
+  await openBoard(page, "Agents");
+  if (!(await page.getByText(/Works in Copilot sessions/).count())) return "stops saying that open sessions need a restart";
+  await page.evaluate(() => window.__aruEmit("settings:changed", ["agents.copilot_fresh", "0"]));
+  await page.getByText(/Works in Copilot sessions/).waitFor({ state: "detached" });
   if (!(await page.getByRole("button", { name: "Connect OpenCode" }).count())) return "OpenCode isn't offered";
   if (!(await board.getByText(/blog · Kilo/).count())) return "not on the board: Kilo";
   const kilo = page.getByRole("region", { name: /blog asks for permission/ });
@@ -865,6 +871,24 @@ await scenario("P05-copilot-and-opencode", "w=notch&fixture=more-agents", async 
   await agy.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Connect Antigravity" }).click();
   await page.getByText("Works in Antigravity sessions you start from now on.").waitFor();
+  return "";
+});
+
+// P07: someone new who uses Codex and Copilot is offered those before any
+// session is open, on the board and in the tour. (Only Claude Code was.)
+await scenario("P07-connect-before-a-session", "w=notch&fresh&here=codex,copilot", async (page) => {
+  await openBoard(page, "Agents");
+  await page.getByRole("button", { name: "Connect Codex" }).click();
+  await page.getByText(/One step left: start a new Codex session/).waitFor();
+  if (!(await page.getByRole("button", { name: "Connect Copilot" }).count())) return "Copilot isn't offered";
+  return (await page.getByRole("button", { name: "Connect Claude Code" }).count()) ? "offers Claude Code, which isn't on this computer" : "";
+});
+
+await scenario("P07-connect-in-the-tour", "fresh&here=codex,copilot,opencode,kilo,antigravity,claude", async (page) => {
+  while (!(await page.getByText("Your other coding agents").count())) await page.getByRole("button", { name: "Next", exact: true }).click();
+  if (!(await page.getByRole("button", { name: "Connect Claude Code" }).count())) return "Claude Code isn't offered";
+  await page.getByRole("button", { name: "Connect Kilo" }).click();
+  await page.getByText(/Works in Kilo sessions/).waitFor();
   return "";
 });
 

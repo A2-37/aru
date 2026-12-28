@@ -1,12 +1,13 @@
 import { emit } from "@tauri-apps/api/event";
 import { ArrowUp, Bot, Check, Inbox, LayoutGrid, Pin, Search, Timer } from "../ui/icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "../lib/api";
-import { useEvent, useSettings } from "../lib/hooks";
+import { AGENT_APP, api } from "../lib/api";
+import { useAsync, useEvent, useSettings } from "../lib/hooks";
 import { IS_LINUX, IS_MAC, LINUX_CAN, THIS_COMPUTER } from "../lib/platform";
 import { prettyHotkey } from "../notch/command";
 import { PANELS, panelById } from "../notch/panels";
 import { ConnectClaude } from "../notch/panels/ai";
+import { ConnectAgent, type OtherTool } from "../notch/panels/agents";
 import { GoogleG } from "../ui/GoogleG";
 import { Led } from "../ui/Led";
 import { Seg } from "../ui/controls";
@@ -62,6 +63,8 @@ export function Tour({ onClose }: { onClose: (setup?: boolean | "google") => voi
   useEvent("tour:notch-opened", () => setOpened(true));
   // The command bar's shortcut is whichever one was free on this PC.
   const [claude, setClaude] = useState(false);
+  const here = useAsync(() => api.agentsHere()).data ?? ["claude"];
+  const others = here.filter((t): t is OtherTool => t !== "claude");
   const [hotkey, setHotkey] = useState<string | null>(null);
   useEffect(() => {
     api
@@ -226,16 +229,32 @@ export function Tour({ onClose }: { onClose: (setup?: boolean | "google") => voi
                 Other email
               </button>
             </li>
-            <li>
-              <Bot aria-hidden />
-              <div className="grow">
-                <b>Coding with Claude Code?</b>
-                <span className="faint">
-                  {claude ? "Connected. The notch tells you when it needs you." : "Answer it from the notch, and see your limits."}
-                </span>
-              </div>
-              {claude ? <Check aria-hidden /> : <ConnectClaude onDone={() => setClaude(true)} />}
-            </li>
+            {(here.includes("claude") || !others.length) && (
+              <li>
+                <Bot aria-hidden />
+                <div className="grow">
+                  <b>Coding with Claude Code?</b>
+                  <span className="faint">
+                    {claude ? "Connected. The notch tells you when it needs you." : "Answer it from the notch, and see your limits."}
+                  </span>
+                </div>
+                {claude ? <Check aria-hidden /> : <ConnectClaude onDone={() => setClaude(true)} />}
+              </li>
+            )}
+            {others.length > 0 && (
+              <li>
+                <Bot aria-hidden />
+                <div className="grow">
+                  <b>{others.length === 1 ? `Coding with ${AGENT_APP[others[0]]}?` : "Your other coding agents"}</b>
+                  <span className="faint">Allow or Deny what {others.length === 1 ? "it asks" : "they ask"} from the notch.</span>
+                </div>
+                <div className="tour-agents">
+                  {others.map((t) => (
+                    <ConnectAgent key={t} tool={t} />
+                  ))}
+                </div>
+              </li>
+            )}
           </ul>
           <p className="faint">Closing this window keeps Aru running. The gear on the board brings it back.</p>
         </>

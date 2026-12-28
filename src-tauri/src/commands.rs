@@ -857,6 +857,26 @@ pub fn agents_list(app: AppHandle) -> Vec<crate::agents::Agent> {
     crate::agents::visible(&app)
 }
 
+/// The agents that have been run on this computer and can be answered from
+/// the notch, so that each is offered before a session of it is open.
+#[tauri::command(async)]
+pub fn agents_here(app: AppHandle) -> Vec<&'static str> {
+    use crate::{agent_apps::ANTIGRAVITY, copilot, opencode};
+    let dir = |d: Option<std::path::PathBuf>| d.is_some_and(|d| d.is_dir());
+    [
+        ("claude", dir(usage::claude_dir())),
+        ("codex", dir(usage::codex_dir())),
+        (copilot::ID, copilot::here()),
+        (ANTIGRAVITY, crate::antigravity_ask::here()),
+        (opencode::ID, opencode::here(opencode::ID)),
+        (opencode::KILO, opencode::here(opencode::KILO)),
+    ]
+    .into_iter()
+    .filter(|(tool, here)| *here && crate::features::on(&app, &crate::features::agent(tool)))
+    .map(|(tool, _)| tool)
+    .collect()
+}
+
 #[tauri::command]
 pub fn agents_decide(app: AppHandle, id: u64, allow: bool) -> bool {
     crate::agents::decide(&app, id, allow)
@@ -933,6 +953,7 @@ fn agent_link(app: &AppHandle, tool: &str) -> R<()> {
 #[tauri::command]
 pub fn agent_connect(app: AppHandle, state: State<AppState>, tool: String) -> R<()> {
     agent_link(&app, &tool)?;
+    set_agent_setting(&app, &state, &crate::agents::fresh_key(&tool), "1")?;
     set_agent_setting(&app, &state, &crate::agents::approve_key(&tool), "1")
 }
 
@@ -957,6 +978,8 @@ pub fn refresh_agent_links(app: &AppHandle) {
             if let Err(e) = agent_link(app, tool) {
                 crate::life::log(&format!("{tool} link not updated: {e}"));
             }
+            // Said long enough: not every session asks for something.
+            let _ = set_agent_setting(app, &app.state::<AppState>(), &crate::agents::fresh_key(tool), "0");
         }
     }
 }
