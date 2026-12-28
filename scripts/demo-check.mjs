@@ -1215,12 +1215,25 @@ await scenario("EM2-emoji-more", "w=notch", async (page) => {
   const cell = (name) => page.locator(`.emo-grid [aria-label="Copy ${name}"]`);
   const group = async (name) => (await page.locator(`.emo-groups [aria-label="${name}"]`).click(), await ready());
   await page.locator('.emo-tone [aria-label="Skin tone"]').click();
-  await page.locator('.emo-recent [aria-label="Medium"]').click();
+  // By keyboard, the button it was opened with gets the focus back.
+  await page.locator('.emo-recent [aria-label="Medium"]').focus();
+  await page.keyboard.press("Enter");
+  if ((await page.evaluate(() => document.activeElement.getAttribute("aria-label"))) !== "Skin tone") return "picking a skin tone loses the keyboard's place";
   await group("People");
   if ((await cell("waving hand").innerText()) !== "👋🏽") return "the chosen skin tone isn't used";
   await cell("handshake").click({ button: "right" });
   if ((await page.locator(".emo-recent button").count()) !== 26) return "a right-click doesn't show every handshake";
   await page.screenshot({ path: `${OUT}/emoji-tones.png` });
+  // Esc closes the row and not the panel; Shift+Enter opens it.
+  const versions = page.locator(".emo-recent.all");
+  await page.keyboard.press("Escape");
+  if (await versions.count()) return "Esc doesn't close every version of an emoji";
+  await cell("waving hand").focus();
+  await page.keyboard.press("Shift+Enter");
+  await page.waitForTimeout(100);
+  if (!(await versions.evaluate((e) => e.contains(document.activeElement)))) return "Shift+Enter doesn't go to every version";
+  await page.keyboard.press("Escape");
+  if ((await versions.count()) || !(await cell("waving hand").evaluate((e) => e === document.activeElement))) return "Esc doesn't go back to the emoji";
   await group("Characters");
   if ((await cell("infinity").innerText()) !== "∞") return "no infinity sign in Characters";
   await group("Text faces");
@@ -1643,6 +1656,13 @@ await check("W09-whats-running", async (page) => {
   await page.getByRole("button", { name: "Starts by itself" }).click();
   if (!(await page.getByText("This is Aru's first look").count())) return "the first look calls things new";
   if (await page.getByText("Windows Update").count()) return "Microsoft's own aren't folded away";
+  // A search unfolds them, and they can still be folded.
+  await page.getByLabel("Search programs").fill("microsoft");
+  const fold = page.getByRole("button", { name: /^From Microsoft/ });
+  if ((await fold.getAttribute("aria-expanded")) !== "true") return "a search doesn't unfold Microsoft's own";
+  await fold.click();
+  if ((await fold.getAttribute("aria-expanded")) !== "false") return "can't be folded while searching";
+  await page.getByLabel("Search programs").fill("");
   await page.getByRole("button", { name: "Mic, camera, internet" }).click();
   if ((await page.getByRole("region", { name: "Microphone and camera now" }).getByRole("listitem").count()) !== 2) return "microphone and camera use is missing";
   if (await page.evaluate(() => window.__aruTwice)) return "reads everything that starts by itself twice at once";
@@ -1655,6 +1675,11 @@ await check("W09-whats-running", async (page) => {
   const after = await page.evaluate(() => (window.__aruCalls ?? {}).running_look);
   if (before == null || before !== after) return `looks while closed (${before} then ${after})`;
   return "";
+}, "w=notch", undefined, SYSTEMS.windows);
+await check("W09-whats-running-half", async (page) => {
+  await page.evaluate(() => (window.__aruNoStarters = true));
+  await openBoard(page, "What's running");
+  return (await page.getByText("couldn't read what starts by itself").count()) ? "" : "doesn't say that half of it wasn't checked";
 }, "w=notch", undefined, SYSTEMS.windows);
 
 await check("W01-notifications-opt-in", async (page) => {
@@ -1920,6 +1945,24 @@ await scenario("Y03-dot-made-yours", "", async (page) => {
   if ((await light.getAttribute("aria-pressed")) === before) return "a light didn't change when painted";
   await settle();
   await page.locator("#set-dot").screenshot({ path: `${OUT}/dot-drawing.png` });
+  // A screen reader clicks without a pointer; the right button draws nothing.
+  const lit = await light.getAttribute("aria-pressed");
+  await light.click({ button: "right" });
+  if ((await light.getAttribute("aria-pressed")) !== lit) return "a right-click draws";
+  await light.evaluate((e) => e.click());
+  await page.waitForTimeout(100);
+  if ((await light.getAttribute("aria-pressed")) === lit) return "a click without a pointer doesn't draw";
+  await light.click();
+  await page.waitForTimeout(100);
+  if ((await light.getAttribute("aria-pressed")) !== lit) return "a click with the mouse counts twice or not at all";
+  // The picked colour shows when the keyboard is on it.
+  const ring = (e) => getComputedStyle(e).outlineColor;
+  const picked = page.locator('#set-dot .msgp-colors [aria-pressed="true"]');
+  const plain = await picked.evaluate(ring);
+  await picked.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  if ((await picked.evaluate(ring)) === plain) return "the picked colour doesn't show the keyboard is on it";
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await settle();
   if ((await look()) !== cat) return "Reset doesn't bring the cat back";

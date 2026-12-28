@@ -1639,7 +1639,7 @@ pub async fn downloads_list(days: u64) -> R<Vec<controls::Download>> {
 #[tauri::command]
 pub async fn ticket_save(png: String, day: String) -> R<String> {
     blocking(move || {
-        let dir = dirs::picture_dir().or_else(controls::downloads_dir).ok_or("Can't find your Pictures folder.")?;
+        let dir = controls::user_folder("Pictures").filter(|d| d.is_dir()).or_else(controls::downloads_dir).ok_or("Can't find your Pictures folder.")?;
         controls::save_ticket(&dir, &png, &day)
     })
     .await?

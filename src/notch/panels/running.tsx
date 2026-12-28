@@ -77,6 +77,7 @@ function useLook() {
             (s) => {
               if (gone) return;
               setStarters(s);
+              setStartersErr(null);
               unsure = s.some((x) => x.maker.trust === "checking");
               if (unsure) wait = SOON;
             },
@@ -192,7 +193,7 @@ export function RunningPanel({ go }: PanelProps) {
           {note}
         </p>
       )}
-      {tab === "now" && <NowView look={look} odd={look1} fine={fine} q={q} say={say} show={show} end={end} waiting={look.checking > 0 || (!starters && !startersErr)} />}
+      {tab === "now" && <NowView look={look} odd={look1} fine={fine} q={q} say={say} show={show} end={end} waiting={look.checking > 0 || (starters ? starters.some((x) => x.maker.trust === "checking") : !startersErr)} half={!!startersErr} />}
       {tab === "starts" && <StartsView starters={starters} seen={seen} err={startersErr} q={q} show={show} go={go} />}
       {tab === "uses" && <UsesView look={look} />}
       <p className="faint run-foot">
@@ -262,7 +263,8 @@ function EndButton({ p, end }: { p: Program; end: (p: Program) => void }) {
 
 // ----------------------------------------------------------------- running now
 
-function NowView({ look, odd, fine, q, waiting, ...act }: { look: Look; odd: Odd[]; fine: Odd[]; q: string; waiting: boolean } & OddActions) {
+/** `half`: what starts by itself couldn't be read, so only what runs was looked at. */
+function NowView({ look, odd, fine, q, waiting, half, ...act }: { look: Look; odd: Odd[]; fine: Odd[]; q: string; waiting: boolean; half: boolean } & OddActions) {
   const [showFine, setShowFine] = useState(false);
   const shown = look.programs.filter((p) => matches(q, p.name, p.file, p.exe, madeBy(p.maker, p.me), does(p)));
   const own = shown.filter(windowsOwn);
@@ -288,8 +290,9 @@ function NowView({ look, odd, fine, q, waiting, ...act }: { look: Look; odd: Odd
               ))}
             </ul>
           ) : (
-            <p className="muted">{waiting ? "Checking who made each program…" : "Nothing stands out. That isn't a promise that all is well."}</p>
+            <p className="muted">{waiting ? "Checking who made each program…" : half ? "Nothing that's running stands out." : "Nothing stands out. That isn't a promise that all is well."}</p>
           )}
+          {half && <p className="muted">Aru couldn't read what starts by itself, so nothing there was checked.</p>}
           {odd.length > 0 && waiting && <p className="faint">Still checking who made some of them…</p>}
           {fine.length > 0 && (
             <button className="btn sm ghost" aria-expanded={showFine} onClick={() => setShowFine(!showFine)}>
@@ -334,8 +337,10 @@ function NowView({ look, odd, fine, q, waiting, ...act }: { look: Look; odd: Odd
 }
 
 function Folded({ title, open, children }: { title: string; open: boolean; children: ReactNode }) {
-  const [own, setOwn] = useState(false);
-  const on = open || own;
+  const [own, setOwn] = useState<boolean | null>(null);
+  // A search opens it, and its end folds it, but a click in between counts.
+  useEffect(() => setOwn(null), [open]);
+  const on = own ?? open;
   return (
     <section aria-label={title}>
       <button className="run-fold" aria-expanded={on} onClick={() => setOwn(!on)}>
@@ -394,7 +399,7 @@ function ProgramRow({ p, show, end }: { p: Program; show: (exe: string) => void;
     >
       <dl>
         {what && <Fact k="What it does">{what}</Fact>}
-        {p.me && <Fact k="Maker">Aru isn't signed, because a certificate costs money. It would be on the “worth a look” list too.</Fact>}
+        {p.me && p.maker.trust === "unsigned" && <Fact k="Maker">Aru isn't signed, because a certificate costs money. It would be on the “worth a look” list too.</Fact>}
         <Fact k="File">{p.exe ?? (p.maker.trust === "windows" ? "None: it's inside Windows" : "Windows didn't say")}</Fact>
         {when(p.since) && <Fact k="Running since">{when(p.since)}</Fact>}
         {when(p.added) && <Fact k="On this PC since">{when(p.added)}</Fact>}
@@ -449,7 +454,12 @@ function StartsView({ starters, seen, err, q, show, go }: { starters: Starter[] 
               <FolderOpen /> File location
             </button>
           )}
-          {s.how === "signin" && (
+          {s.how === "signin" && s.me && (
+            <button className="btn sm ghost" onClick={() => void api.openMain("settings")}>
+              Turn it off in Settings
+            </button>
+          )}
+          {s.how === "signin" && !s.me && (
             <button
               className="btn sm ghost"
               onClick={() => {

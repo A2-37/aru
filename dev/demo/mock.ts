@@ -634,6 +634,7 @@ Object.assign(responses, {
       s("nightly", "Nightly sync", "task", "Microsoft Corporation", { exe: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", command: "powershell.exe -WindowStyle Hidden -File C:\\Users\\alex\\sync.ps1", when: ["time"], flags: ["script", "hidden"] }),
       s("wuauserv", "Windows Update", "service", "Microsoft Corporation"),
     ];
+    if ((window as any).__aruNoStarters) throw "Task Scheduler didn't answer.";
     if (!a.fresh) return all;
     startersBusy = true;
     return new Promise((done) => setTimeout(() => ((startersBusy = false), done(all)), 300));
