@@ -258,6 +258,8 @@ def check_disconnect():
     agents()
     app.shot("claude-disconnected")
     seen = rows()
+    if not app.find("notch", lambda t: t[1] == "Connect Claude Code"):
+        return "the notch still says it's connected"
     go.set()
     return "" if any("WORKING" in r for r in seen) else f"it works again, the list says {seen}"
 
@@ -266,7 +268,8 @@ CHECKS = {k.removeprefix("check_").replace("_", "-"): v for k, v in list(globals
 
 
 def connect():
-    """As a new user does it: the button in Agents, then the switch."""
+    """As a new user does it: the button in Agents, which says Claude Code can
+    then be answered from the notch. (Up to 0.3.42 that stayed off.)"""
     (app.HOME / ".claude").mkdir(parents=True, exist_ok=True)
     if app.find("main", lambda t: t[1] == "Skip tour"):
         app.click("Skip tour", "main")
@@ -276,11 +279,7 @@ def connect():
     app.until(8, "Aru's hooks in Claude Code's settings", lambda: settings.exists() and "--aru-hook" in settings.read_text())
     app.close()
     if "PermissionRequest" not in settings.read_text():
-        app.main_window("Settings", quiet=True)
-        app.click("Claude Code", "main")
-        app.click("Approve from the notch", "main")
-        app.until(8, "Approve from the notch to come on", lambda: "PermissionRequest" in settings.read_text())
-        app.click("Close to tray", "main")
+        app.fail("connected, but Claude Code's requests don't come to the notch")
 
 
 def main():

@@ -1873,10 +1873,32 @@ fn is_ours(hook: &Value) -> bool {
     s.contains("--aru-hook") || s.contains(CODEX_FLAG) || s.contains("claude-stops.log")
 }
 
+/// The path in single quotes, for sh.
+fn sh_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// One of Aru's hooks for Claude Code. There is nothing to run on a Mac or
+/// Linux to remove Aru: people just delete it. Claude Code would then say
+/// "hook failed" under every message, so there the hook looks for Aru first.
+/// On Windows the uninstaller takes the hooks out (goodbye.rs).
+fn claude_hook(exe: &str, timeout: u64, windows: bool) -> Value {
+    if windows {
+        return serde_json::json!({ "type": "command", "command": exe, "args": ["--aru-hook"], "timeout": timeout });
+    }
+    let exe = sh_quoted(exe);
+    // No "args" here: a Claude Code from before it knew them would leave them out.
+    serde_json::json!({ "type": "command", "command": format!("[ ! -x {exe} ] || exec {exe} --aru-hook"), "timeout": timeout })
+}
+
 /// Put Aru's hooks into Claude Code's settings (replacing older ones of
 /// Aru's, leaving everyone else's alone). `approve`: seconds a permission
 /// request may wait for the notch, or None to not ask the notch at all.
 pub fn install_hooks(settings: &mut serde_json::Map<String, Value>, exe: &str, approve: Option<u64>) -> Result<(), String> {
+    install_hooks_for(settings, exe, approve, cfg!(windows))
+}
+
+fn install_hooks_for(settings: &mut serde_json::Map<String, Value>, exe: &str, approve: Option<u64>, windows: bool) -> Result<(), String> {
     remove_hooks(settings);
     let hooks = settings.entry("hooks").or_insert_with(|| serde_json::json!({}));
     let hooks = hooks.as_object_mut().ok_or("hooks is not an object")?;
@@ -1886,10 +1908,12 @@ pub fn install_hooks(settings: &mut serde_json::Map<String, Value>, exe: &str, a
         Ok(())
     };
     for ev in EVENTS {
-        add(ev, serde_json::json!({ "type": "command", "command": exe, "args": ["--aru-hook"], "async": true, "timeout": 10 }))?;
+        let mut hook = claude_hook(exe, 10, windows);
+        hook["async"] = true.into();
+        add(ev, hook)?;
     }
     if let Some(hold) = approve {
-        add("PermissionRequest", serde_json::json!({ "type": "command", "command": exe, "args": ["--aru-hook"], "timeout": hold.max(READING_HOLD) + 20 }))?;
+        add("PermissionRequest", claude_hook(exe, hold.max(READING_HOLD) + 20, windows))?;
     }
     Ok(())
 }
@@ -1931,6 +1955,15 @@ const CODEX_FLAG: &str = "--aru-codex-hook";
 /// cmd on Windows, sh elsewhere. Checked against the real program by
 /// agents-smoke.yml.
 pub fn codex_command(exe: &str, windows: bool) -> String {
+    if windows {
+        return codex_plain(exe, true);
+    }
+    // Quiet once Aru is deleted, as with Claude Code.
+    format!("[ ! -x {} ] || {}", sh_quoted(exe), codex_plain(exe, false))
+}
+
+/// The same without looking for Aru first, as up to 0.3.42.
+fn codex_plain(exe: &str, windows: bool) -> String {
     let plain = |c: char| c.is_alphanumeric() || "/:._-".contains(c) || (windows && "\\~".contains(c));
     if exe.chars().all(plain) {
         // Reads the same in every shell.
@@ -1939,7 +1972,7 @@ pub fn codex_command(exe: &str, windows: bool) -> String {
     if windows {
         return format!("& '{}' {CODEX_FLAG}", exe.replace('\'', "''"));
     }
-    format!("'{}' {CODEX_FLAG}", exe.replace('\'', "'\\''"))
+    format!("{} {CODEX_FLAG}", sh_quoted(exe))
 }
 
 fn codex_hook(event: &str, exe: &str, windows: bool) -> Value {
@@ -1981,7 +2014,12 @@ pub fn codex_hooks_current(file: &Value, exe: &str, windows: bool) -> bool {
             .flatten()
             .filter(|h| is_ours(h))
             .collect();
-        ours == [&codex_hook(ev, exe, windows)]
+        let now = codex_hook(ev, exe, windows);
+        // Those from 0.3.42 and before stay: Codex asks people to trust any
+        // hook that changed.
+        let mut older = now.clone();
+        older["command"] = codex_plain(exe, windows).into();
+        ours == [&now] || ours == [&older]
     })
 }
 
@@ -2465,9 +2503,31 @@ mod tests {
     fn codex_command_reads_the_same_in_any_shell() {
         assert_eq!(codex_command("C:\\Users\\me\\AppData\\Local\\Aru\\aru.exe", true), "C:\\Users\\me\\AppData\\Local\\Aru\\aru.exe --aru-codex-hook");
         assert_eq!(codex_command("C:\\Users\\Jo O'Neil\\aru.exe", true), "& 'C:\\Users\\Jo O''Neil\\aru.exe' --aru-codex-hook");
-        assert_eq!(codex_command("/usr/bin/aru", false), "/usr/bin/aru --aru-codex-hook");
-        assert_eq!(codex_command("/Applications/My Apps/aru", false), "'/Applications/My Apps/aru' --aru-codex-hook");
-        assert_eq!(codex_command("/tmp/$(x)/aru", false), "'/tmp/$(x)/aru' --aru-codex-hook");
+        assert_eq!(codex_command("/usr/bin/aru", false), "[ ! -x '/usr/bin/aru' ] || /usr/bin/aru --aru-codex-hook");
+        assert_eq!(codex_command("/Applications/My Apps/aru", false), "[ ! -x '/Applications/My Apps/aru' ] || '/Applications/My Apps/aru' --aru-codex-hook");
+        assert_eq!(codex_command("/tmp/$(x)/aru", false), "[ ! -x '/tmp/$(x)/aru' ] || '/tmp/$(x)/aru' --aru-codex-hook");
+        // What 0.3.42 wrote is still fine: Codex would ask to trust a new one.
+        let mut old = json!({ "hooks": {} });
+        install_codex_hooks(old.as_object_mut().unwrap(), "/usr/bin/aru", false).unwrap();
+        for ev in CODEX_EVENTS {
+            old["hooks"][ev][0]["hooks"][0]["command"] = "/usr/bin/aru --aru-codex-hook".into();
+        }
+        assert!(codex_hooks_current(&old, "/usr/bin/aru", false));
+    }
+
+    /// Aru deleted, its hooks still there: Claude Code said "hook failed"
+    /// under every message (0.3.42).
+    #[cfg(unix)]
+    #[test]
+    fn hooks_are_quiet_once_aru_is_deleted() {
+        let run = |command: &str| std::process::Command::new("sh").args(["-c", command]).output().unwrap();
+        let of = |exe: &str| claude_hook(exe, 10, false)["command"].as_str().unwrap().to_string();
+        for command in [of("/gone/it's/aru"), codex_command("/gone/it's/aru", false)] {
+            let out = run(&command);
+            assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{command}: {out:?}");
+        }
+        let there = run(&of("/bin/echo"));
+        assert_eq!(String::from_utf8_lossy(&there.stdout), "--aru-hook\n");
     }
 
     #[test]

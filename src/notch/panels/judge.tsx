@@ -56,7 +56,7 @@ export function JudgeControls({ agents, connected }: { agents: Agent[]; connecte
         {enabled ? (
           <Seg value={state.mode} options={modes} onChange={choose} label="Judge mode" />
         ) : (
-          <span className="muted">Enable “Approve from the notch” in Claude Code settings.</span>
+          <span className="muted">Turn on “Approve from the notch” in Aru's Settings first.</span>
         )}
       </div>
       {enabled && state.mode === "manual" && !configuring && <small className="muted">You answer every request yourself. Assisted adds a suggestion and why.</small>}

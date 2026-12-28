@@ -4,6 +4,10 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Connect Claude Code and you can answer it from the notch right away.** The button said so, but answering stayed off until you found a switch in Settings. Connected before? The Agents panel now offers to turn it on.
+- **Removing Aru leaves nothing behind in your coding agents.** Claude Code said "hook failed" under every message once Aru was deleted. On Windows the uninstaller also gives you back your own status line.
+- **The tour stops saying "Hover me"** once you have.
+
 ## [0.3.42](docs/releases/v0.3.42.md)
 
 - **Birthdays.** Your events can repeat every year: pick **Every year** in the event window, here or in Google Calendar. A birthday on 29 February shows on the 28th in other years. Setting an all-day event's first day back to the year of birth now moves its last day too.

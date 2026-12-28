@@ -784,7 +784,20 @@ fn approve_plan(app: &AppHandle) -> Option<u64> {
 
 #[tauri::command]
 pub fn claude_connect(app: AppHandle, state: State<AppState>) -> R<()> {
-    usage::connect_claude(&state.data_dir, &exe_path()?, approve_plan(&app))
+    // Its button says you can answer from the notch, so that comes on with it,
+    // as for every other agent. Whoever switched it off keeps it off.
+    let chosen = {
+        let db = state.db.lock().map_err(|_| "database busy")?;
+        db::get_setting(&db, "agents.approve").is_some()
+    };
+    let approve = if chosen { approve_plan(&app) } else { Some(crate::agents::hold_secs(&app)) };
+    usage::connect_claude(&state.data_dir, &exe_path()?, approve)?;
+    if !chosen {
+        set_agent_setting(&app, &state, "agents.approve", "1")?;
+    }
+    // The other window shows whether it's connected too.
+    let _ = app.emit("usage:changed", ());
+    Ok(())
 }
 
 /// At start: bring Claude Code's hooks up to this version of Aru.
@@ -794,7 +807,13 @@ pub fn refresh_claude_hooks(app: &AppHandle) {
         return;
     }
     let Ok(exe) = exe_path() else { return };
-    match usage::refresh_hooks(&app.state::<AppState>().data_dir, &exe, approve_plan(app)) {
+    let data = app.state::<AppState>().data_dir.clone();
+    if crate::goodbye::was_connected(&data) {
+        if let Err(e) = usage::connect_claude(&data, &exe, approve_plan(app)) {
+            crate::life::log(&format!("Claude Code not connected again: {e}"));
+        }
+    }
+    match usage::refresh_hooks(&data, &exe, approve_plan(app)) {
         Ok(true) => crate::life::log("Claude Code hooks updated"),
         Ok(false) => {}
         Err(e) => crate::life::log(&format!("Claude Code hooks not updated: {e}")),
@@ -965,6 +984,7 @@ pub fn claude_disconnect(app: AppHandle, state: State<AppState>) -> R<()> {
     crate::agents::judge_reset(&app);
     usage::disconnect_claude(&state.data_dir)?;
     crate::agents::forget_hooked(&app);
+    let _ = app.emit("usage:changed", ());
     Ok(())
 }
 

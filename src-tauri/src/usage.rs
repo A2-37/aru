@@ -510,7 +510,7 @@ fn in_quotes(s: &str) -> String {
     out
 }
 
-fn script_body(data_dir: &Path) -> String {
+fn script_body(data_dir: &Path, exe: &str) -> String {
     format!(
         r#"#!/usr/bin/env bash
 # Written by Aru. Saves Claude Code's status-line JSON (it carries your plan
@@ -520,10 +520,11 @@ printf '%s' "$input" > "{status}.tmp" && mv -f "{status}.tmp" "{status}"
 prev=$(cat "{prev}" 2>/dev/null)
 if [ -n "$prev" ]; then
   printf '%s' "$input" | eval "$prev"
-else
+elif [ -x "{exe}" ]; then
   echo "Aru"
 fi
 "#,
+        exe = in_quotes(&fwd(Path::new(exe))),
         status = in_quotes(&fwd(&claude_status_file(data_dir))),
         prev = in_quotes(&fwd(&data_dir.join("statusline-prev.cmd"))),
     )
@@ -583,7 +584,7 @@ fn connect_claude_with(path: &Path, data_dir: &Path, exe: &str, approve: Option<
     // No ~/.claude at all: Claude Code was never run here. Say so plainly
     // instead of failing on the backup.
     if !path.parent().is_some_and(Path::is_dir) {
-        return Err("Claude Code isn't set up on this PC yet. Install it, run `claude` once, then connect.".into());
+        return Err("Claude Code isn't set up on this computer yet. Install it, run `claude` once, then connect.".into());
     }
     // Only a file that isn't there counts as empty. One that can't be read is
     // still the user's, and saving over it would lose it.
@@ -600,7 +601,7 @@ fn connect_claude_with(path: &Path, data_dir: &Path, exe: &str, approve: Option<
     }
 
     let script = status_script(data_dir);
-    fs::write(&script, script_body(data_dir)).map_err(|e| e.to_string())?;
+    fs::write(&script, script_body(data_dir, exe)).map_err(|e| e.to_string())?;
     let ours = status_command(data_dir, exe, windows);
     let obj = v.as_object_mut().ok_or("Claude settings.json is not an object")?;
     // Keep the user's status line whole (padding and any other fields), not
@@ -753,7 +754,7 @@ fn refresh_at(path: &Path, data_dir: &Path, exe: &str, approve: Option<u64>, win
     }
     backup_settings(path, &text).map_err(|e| e.to_string())?;
     if !windows {
-        fs::write(status_script(data_dir), script_body(data_dir)).map_err(|e| e.to_string())?;
+        fs::write(status_script(data_dir), script_body(data_dir, exe)).map_err(|e| e.to_string())?;
     }
     let obj = v.as_object_mut().ok_or("not an object")?;
     if status_stale {
@@ -1244,7 +1245,7 @@ mod tests {
 
     #[test]
     fn status_script_chains_previous_command() {
-        let s = script_body(Path::new("C:\\data\\aru"));
+        let s = script_body(Path::new("C:\\data\\aru"), "aru");
         assert!(s.contains("C:/data/aru/claude-status.json"));
         assert!(s.contains("eval \"$prev\""));
     }
@@ -1255,7 +1256,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("aru-sl-{}", std::process::id()));
         let data = root.join("a $(touch oops) `x` \"q\"");
         fs::create_dir_all(&data).unwrap();
-        fs::write(status_script(&data), script_body(&data)).unwrap();
+        fs::write(status_script(&data), script_body(&data, "/bin/sh")).unwrap();
         let ours = status_command(&data, "aru", false);
         assert!(is_our_status(&ours, &data));
         let out = std::process::Command::new("sh").current_dir(&root).args(["-c", &format!("echo '{{}}' | {ours}")]).output().unwrap();

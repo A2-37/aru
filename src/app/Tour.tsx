@@ -231,7 +231,7 @@ export function Tour({ onClose }: { onClose: (setup?: boolean | "google") => voi
               <div className="grow">
                 <b>Coding with Claude Code?</b>
                 <span className="faint">
-                  {claude ? "Connected. Your sessions show in Agents." : "See your sessions and limits on the notch."}
+                  {claude ? "Connected. The notch tells you when it needs you." : "Answer it from the notch, and see your limits."}
                 </span>
               </div>
               {claude ? <Check aria-hidden /> : <ConnectClaude onDone={() => setClaude(true)} />}
@@ -246,14 +246,14 @@ export function Tour({ onClose }: { onClose: (setup?: boolean | "google") => voi
   const step = steps[i];
   const last = i === steps.length - 1;
 
-  // Make the notch wave while it's the subject.
+  // Make the notch wave while it's the subject, until it has been opened.
   useEffect(() => {
-    if (step.id !== "notch" && step.id !== "hover") return;
+    if (opened || (step.id !== "notch" && step.id !== "hover")) return;
     const say = () => (step.id === "notch" ? wave("HI, I'M ARU", "Up here! Hover me to open") : wave("HOVER ME", "Rest the mouse here for a moment"));
     say();
     const id = window.setInterval(say, 6500);
     return () => window.clearInterval(id);
-  }, [step.id]);
+  }, [step.id, opened]);
 
   useEffect(() => next.current?.focus(), [i]);
 
