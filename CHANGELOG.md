@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+## [0.3.44](docs/releases/v0.3.44.md)
+
 - **Connect Codex, Copilot, OpenCode, Kilo or Antigravity from the start.** The tour and the empty Agents panel only offered Claude Code; the others appeared once a session was open, which was then too old to answer from the notch. Aru now offers the agents you have, and reminds you to restart sessions that were already open.
 - **Linux:** **On Hyprland the notch always comes back** after the command bar closes. Now and then it stayed away until Aru was started again.
 - **The command bar knows more cities.** `3pm in são paulo`, `kathmandu`, `hanoi` and `hawaii` get an answer, and Pune is no longer written PUNE. Thanks to @jay23606.
