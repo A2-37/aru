@@ -301,6 +301,36 @@ const step = async (page) => {
   await page.waitForTimeout(200);
 };
 
+// ---- Dot on the closed pill, and the day ticket
+await scenario("Y01-dot-visits-and-stops", "w=notch&fresh", async (page) => {
+  const led = page.locator(".pill-led");
+  for (let i = 0; i < 120 && !/^Dot/.test((await led.getAttribute("aria-label")) ?? ""); i++) await page.clock.runFor(1000);
+  if (!/^Dot/.test((await led.getAttribute("aria-label")) ?? "")) return "Dot never came";
+  for (let i = 0; i < 30; i++) await page.clock.runFor(100);
+  const look = () => page.evaluate(() => document.querySelector(".pill-led").toDataURL());
+  const a = await look();
+  await page.screenshot({ path: `${OUT}/dot.png` });
+  for (let i = 0; i < 4; i++) await page.clock.runFor(100);
+  if (!/^Dot/.test((await led.getAttribute("aria-label")) ?? "")) return "Dot left before its turn was over";
+  return (await look()) === a ? "" : "Dot is still moving at the end of its turn";
+});
+await scenario("Y02-day-ticket", "w=notch", async (page) => {
+  await page.evaluate(() => window.__aruEmit("notch:hover", true));
+  await page.locator("button.apps-btn").click();
+  await page.locator(".apps-grid .app-tile", { hasText: "Day ticket" }).click();
+  const said = await page.locator(".tkt canvas").getAttribute("aria-label");
+  if (!/At the screen: 6h 24m/.test(said)) return `the ticket says "${said}"`;
+  await page.getByRole("button", { name: "Save picture" }).click();
+  await page.getByText("Saved in Pictures").waitFor({ timeout: 3000 });
+  await page.screenshot({ path: `${OUT}/ticket.png` });
+});
+await scenario("Y02-day-ticket-empty", "w=notch&fresh", async (page) => {
+  await page.evaluate(() => window.__aruEmit("notch:hover", true));
+  await page.locator("button.apps-btn").click();
+  await page.locator(".apps-grid .app-tile", { hasText: "Day ticket" }).click();
+  await page.getByText("Nothing to print yet").waitFor({ timeout: 3000 });
+});
+
 await scenario("update-status", "w=notch&fixture=update-status", async (page) => {
   await openBoard(page);
   const version = page.locator("button.ver");
@@ -1799,6 +1829,43 @@ await scenario("S01-settings-sections", "", async (page) => {
   await page.locator(".settings-body").evaluate((e) => e.scrollTo({ top: 1, behavior: "instant" }));
   await page.waitForTimeout(200);
   return (await nav.locator("[aria-current]").innerText()) === "Email accounts" ? "" : "the list doesn't follow the scroll";
+});
+
+await scenario("Y03-dot-made-yours", "", async (page) => {
+  await section(page, "Settings");
+  await page.getByRole("navigation", { name: "Settings sections" }).getByText("Dot", { exact: true }).click();
+  const look = () => page.evaluate(() => document.querySelector(".dot-preview canvas").toDataURL());
+  const settle = async () => {
+    for (let i = 0; i < 45; i++) await page.clock.runFor(100);
+  };
+  await settle();
+  const cat = await look();
+  await page.getByRole("button", { name: "Crab", exact: true }).click();
+  await settle();
+  const crab = await look();
+  if (crab === cat) return "the crab looks like the cat";
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Mochi");
+  await settle();
+  if (!/^Mochi/.test(await page.locator(".dot-preview canvas").getAttribute("aria-label"))) return "the name didn't stick";
+  await page.getByRole("button", { name: "Rainbow" }).click();
+  await settle();
+  await page.locator("#set-dot").screenshot({ path: `${OUT}/dot-settings.png` });
+  await page.getByRole("button", { name: "Draw your own" }).click();
+  const light = page.getByRole("button", { name: "Row 7, light 5" });
+  const before = await light.getAttribute("aria-pressed");
+  await light.scrollIntoViewIfNeeded();
+  const box = await light.boundingBox();
+  await page.mouse.move(box.x + 11, box.y + 11);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 11, box.y - 11, { steps: 3 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  if ((await light.getAttribute("aria-pressed")) === before) return "a light didn't change when painted";
+  await settle();
+  await page.locator("#set-dot").screenshot({ path: `${OUT}/dot-drawing.png` });
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await settle();
+  if ((await look()) !== cat) return "Reset doesn't bring the cat back";
 });
 
 // S03: each font and icon style from Settings > Look shows on the notch, cuts
