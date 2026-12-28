@@ -92,16 +92,14 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 **The plan can change.** This is a plan, not a promise. Features can move to another version, change or be dropped, and there are no dates.
 
-### 0.3.41 · Out now
-
-- **Answer Antigravity from the notch.** Allow or Deny what it asks, as with Claude Code and Codex.
-- **Google sign-in you can cancel.** Closed the page by accident? Open it again, or start over.
-
-### 0.3.42 · Next
+### 0.3.42 · Out now
 
 - **Three more tools on Mac.** Snippets, pin a window on top, and monitor brightness.
 - **Birthdays.** Your own events can repeat every year.
 - **Your own Pomodoro.** Pick how long to focus and how long to rest.
+
+### 0.3.43 · Next
+
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
 - **Faster Money setup.** The first sync takes minutes, not hours.
 
