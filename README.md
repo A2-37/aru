@@ -92,13 +92,12 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 **The plan can change.** This is a plan, not a promise. Features can move to another version, change or be dropped, and there are no dates.
 
-### 0.3.42 · Out now
+### 0.3.43 · Out now
 
-- **Three more tools on Mac.** Snippets, pin a window on top, and monitor brightness.
-- **Birthdays.** Your own events can repeat every year.
-- **Your own Pomodoro.** Pick how long to focus and how long to rest.
+- **Answer Claude Code right after connecting it.** No switch to look for in Settings.
+- **Removing Aru is clean.** Claude Code no longer says "hook failed" once Aru is gone.
 
-### 0.3.43 · Next
+### 0.3.44 · Next
 
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
 - **Faster Money setup.** The first sync takes minutes, not hours.

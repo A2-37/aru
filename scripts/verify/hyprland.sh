@@ -20,7 +20,11 @@ if [ "$(id -u)" = 0 ]; then
     echo "Server=https://archive.archlinux.org/repos/$SINCE/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
     sed -i 's/^SigLevel.*/SigLevel = Never/' /etc/pacman.conf
   fi
-  pacman -Syyuu --noconfirm --needed --overwrite '*' hyprland xorg-xwayland mesa seatd webkit2gtk-4.1 libayatana-appindicator xdotool grim foot dbus imagemagick ttf-dejavu >/tmp/pacman.log 2>&1 || { tail -5 /tmp/pacman.log; exit 1; }
+  # The archive of old packages often stalls: carry on with what's left.
+  for try in $(seq 10); do
+    pacman -Syyuu --noconfirm --needed --overwrite '*' hyprland xorg-xwayland mesa seatd webkit2gtk-4.1 libayatana-appindicator xdotool grim foot dbus imagemagick ttf-dejavu >/tmp/pacman.log 2>&1 && break
+    tail -5 /tmp/pacman.log; [ $try = 10 ] && exit 1; sleep 20
+  done
   useradd -m -G video,input,seat t
   mkdir -p "$out" /run/user/1000 /home/t/.config/hypr; chmod 777 "$out"; chmod 700 /run/user/1000
   mode=$((1440 * scale))x$((900 * scale))@60

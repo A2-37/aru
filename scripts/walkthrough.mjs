@@ -9,8 +9,9 @@
 // port, asked for by policy (HKLM), so it needs an administrator. The mouse
 // and the screen pictures come from scripts/desktop_win.py (needs Pillow).
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const { chromium } = await import("playwright-core").catch(() => createRequire(import.meta.url)("playwright-core"));
@@ -98,6 +99,8 @@ const settle = (page, sel) =>
     sel,
   );
 
+// Claude Code has been run here before, as on the computer of anyone who uses it.
+mkdirSync(`${homedir()}/.claude`, { recursive: true });
 execFileSync("reg", ["add", POLICY, "/v", "aru.exe", "/t", "REG_SZ", "/d", `--remote-debugging-port=${PORT}`, "/f"], { stdio: "ignore" });
 const app = spawn(exe, [], { stdio: "ignore" });
 let browser;
@@ -123,6 +126,13 @@ try {
       desktop("shot", `${OUT}/01-tour-notch-waving.jpg`);
     }
   }
+  // Its button says Claude Code can then be answered from the notch.
+  await step("01-tour-connect", main, ".tour", async () => {
+    await main.locator(".tour").getByRole("button", { name: "Connect Claude Code" }).click();
+    const settings = `${homedir()}/.claude/settings.json`;
+    await until(10_000, "Claude Code's requests to come to the notch", () => existsSync(settings) && readFileSync(settings, "utf8").includes("PermissionRequest"));
+    await until(3000, "the tour to say it's connected", () => main.locator(".tour").getByText("Connected.").count());
+  });
   await main.locator(".tour-foot .btn.primary").click();
 
   // ---- main window
@@ -174,6 +184,21 @@ try {
     desktop("shot", `${OUT}/04-more-on-screen.jpg`);
     await emoji.click();
     await until(3000, "Emoji after one click", async () => (await notch.locator(".board-title h1").innerText()) === "Emoji");
+    desktop("move", x, y);
+  });
+
+  // ---- real Claude Code asks, and Allow is pressed with the real mouse
+  await step("04-claude-asks", notch, ".board", async () => {
+    await notch.locator("button.apps-btn").click();
+    await notch.locator(".apps-grid .app-tile").filter({ has: notch.getByText("Agents", { exact: true }) }).click();
+    const asking = spawn(process.execPath, [fileURLToPath(new URL("./agents-smoke/claude.mjs", import.meta.url)), `${OUT}-first-run`], { stdio: "inherit" });
+    const ended = new Promise((r) => asking.on("exit", r));
+    const allow = notch.getByRole("button", { name: "Allow once" });
+    await until(60_000, "Claude Code's request on the notch", () => allow.count());
+    await sleep(800);
+    desktop("shot", `${OUT}/04-claude-asks-on-screen.jpg`);
+    desktop("click", ...(await onScreen(allow)));
+    if (await ended) throw new Error("Allow was pressed, but Claude Code didn't run its command");
     desktop("move", x, y);
   });
 
@@ -289,3 +314,5 @@ try {
 } catch {}
 writeFileSync(`${OUT}/problems.json`, JSON.stringify(problems, null, 2));
 console.log(`${problems.length} things to look at`);
+// Most of these need a person's eye. The first run with Claude Code doesn't.
+if (problems.some((p) => ["walkthrough", "01-tour-connect", "04-claude-asks"].includes(p.where))) process.exitCode = 1;

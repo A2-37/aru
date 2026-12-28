@@ -183,6 +183,43 @@ jobs:
           [ "$(osascript -l JavaScript /tmp/main-on.js)" != 0 ] || echo "::error::reopening Aru did not show the main window"
           pgrep -fl Aru.app || echo "::error::Aru stopped during the walkthrough"
 
+      # As someone new does it: the tour, Connect Claude Code on its last step,
+      # then real Claude Code asks and Allow is pressed on the notch. (Up to
+      # 0.3.42 it was connected, but nothing it asked came to the notch.)
+      - name: First run, connect Claude Code and answer it
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          swiftc -O -o /tmp/mac-find scripts/verify/mac-find.swift
+          ui() { python3 /tmp/ui.py "$@"; }
+          # Press some words on the screen, waiting for them first.
+          press() {
+            for i in $(seq 1 "$2"); do
+              screencapture -x /tmp/now.png
+              if at=$(/tmp/mac-find /tmp/now.png "$1" 2>/tmp/why.txt); then echo "$1 at $at"; ui click $at; return 0; fi
+              sleep 1
+            done
+            cat /tmp/why.txt; cp /tmp/now.png "shots/60-no-$(echo "$1" | tr ' ' '-').png"
+            echo "::error::\"$1\" never showed"; return 1
+          }
+          settings="$HOME/.claude/settings.json"
+          pkill -f Aru.app || true; sleep 3
+          rm -rf "$HOME/Library/Application Support/dev.aru.app" "$HOME/Library/WebKit/dev.aru.app" "$HOME/Library/WebKit/aru" "$settings"
+          mkdir -p "$HOME/.claude"
+          open /Applications/Aru.app; sleep 15
+          # The right arrow is the tour's Next.
+          for i in 1 2 3 4; do ui key 124; sleep 1.5; done
+          screencapture -x shots/61-tour-connect.png
+          press "Connect Claude Code" 10
+          for i in $(seq 1 10); do grep -q PermissionRequest "$settings" 2>/dev/null && break; sleep 1; done
+          screencapture -x shots/62-tour-connected.png
+          grep -q PermissionRequest "$settings" || { cat "$settings"; echo "::error::connected, but its requests don't come to the notch"; exit 1; }
+          ui key 53; sleep 1
+          node scripts/agents-smoke/claude.mjs /tmp/first-run & asking=$!
+          sleep 6; ui move 0.5 10; sleep 3
+          screencapture -x shots/63-claude-asks.png
+          press "Allow once" 40
+          wait $asking
+
       - name: Aru's log
         if: always()
         run: |
