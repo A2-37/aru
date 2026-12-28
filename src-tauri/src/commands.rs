@@ -795,6 +795,8 @@ pub fn claude_connect(app: AppHandle, state: State<AppState>) -> R<()> {
     if !chosen {
         set_agent_setting(&app, &state, "agents.approve", "1")?;
     }
+    // The other window shows whether it's connected too.
+    let _ = app.emit("usage:changed", ());
     Ok(())
 }
 
@@ -982,6 +984,7 @@ pub fn claude_disconnect(app: AppHandle, state: State<AppState>) -> R<()> {
     crate::agents::judge_reset(&app);
     usage::disconnect_claude(&state.data_dir)?;
     crate::agents::forget_hooked(&app);
+    let _ = app.emit("usage:changed", ());
     Ok(())
 }
 

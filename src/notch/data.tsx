@@ -186,6 +186,7 @@ export function NotchDataProvider({ children }: { children: ReactNode }) {
   });
   useEvent<Timer[]>("timers:changed", setTimers);
   useEvent<Agent[]>("agents:changed", setAgents);
+  useEvent("usage:changed", refreshUsage);
   useEvent("calendar:changed", loadEvents);
   useEvent("accounts:changed", () => {
     loadAccounts();

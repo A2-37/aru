@@ -258,6 +258,8 @@ def check_disconnect():
     agents()
     app.shot("claude-disconnected")
     seen = rows()
+    if not app.find("notch", lambda t: t[1] == "Connect Claude Code"):
+        return "the notch still says it's connected"
     go.set()
     return "" if any("WORKING" in r for r in seen) else f"it works again, the list says {seen}"
 

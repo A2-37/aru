@@ -49,4 +49,15 @@ What's different on Linux:
 - **Startup apps** lists and switches your XDG autostart entries. **Screen time** reads the window in front (X11 apps only on Wayland, where GNOME also reports idle time).
 - **Not on Linux yet:** the font finder, Snippets and 8 of the 34 tools (the ones that hook into Windows or macOS). They're left out of the Tools panel rather than shown greyed out. The colour picker, Screen ruler, Zoom & draw, Mouse helpers, Window hopper, Pin on top, Window layouts, App sets and Text grab need an X11 session: Wayland doesn't let apps see the screen or other apps' windows, so they're left out there too. A tiling window manager (i3, bspwm...) places windows itself, so it has no Window layouts or App sets, and Pin on top only where it can. Text grab reads with Tesseract: Aru shows how to install it if it's missing. Their shortcuts start off; turn on the ones you want in each tool.
 
+## Removing Aru
+
+If you connected Claude Code, press **Disconnect** in Settings → Claude Code first: that puts your own status line back. (On Windows the uninstaller does it for you, for every coding agent.)
+
+- **Windows:** Settings → Apps → Installed apps → Aru → Uninstall. Tick the box there to delete Aru's data too.
+- **Mac:** choose **Quit Aru** from the menu bar icon, then drag Aru from Applications to the Bin. Aru's data is in `~/Library/Application Support/dev.aru.app`.
+- **Linux, with the .deb:** press **Quit Aru** in Settings → Aru, then `sudo apt remove aru`.
+- **Linux, with the one-line install:** press **Quit Aru** in Settings → Aru, then `rm ~/.local/bin/Aru.AppImage ~/.local/share/applications/aru.desktop ~/.config/autostart/Aru.desktop`.
+
+On Linux, Aru's data is in `~/.local/share/dev.aru.app`.
+
 Releases are not code-signed yet. See the [code signing policy](../CODE_SIGNING.md).
