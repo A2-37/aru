@@ -627,6 +627,7 @@ pub fn run() {
             commands::judge_configure,
             commands::judge_clear,
             commands::agents_list,
+            commands::agents_here,
             commands::agents_decide,
             commands::agents_always,
             commands::agents_hand_off,

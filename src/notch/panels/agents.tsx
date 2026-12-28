@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { agentLabel, AGENT_APP, api, errText, type Agent, type AgentAlways, type AgentAsk, type PlanChoice } from "../../lib/api";
 import { duration } from "../../lib/format";
-import { useNow, useSettings } from "../../lib/hooks";
+import { useAsync, useNow, useSettings } from "../../lib/hooks";
 import { THIS_COMPUTER } from "../../lib/platform";
 import { Led } from "../../ui/Led";
 import { useNotch } from "../data";
@@ -42,14 +42,8 @@ export function AgentsPanel() {
         {judge}
         <div className="agents-empty">
           <Led text="NO AGENTS RUNNING" dot={3} color="var(--ink-3)" fit />
-          {usage?.claude_connected ? (
-            <p className="muted">Start Claude Code, Codex, Copilot CLI, OpenCode, Kilo, Antigravity, T3 Code or ZCode and each session shows up here: what it's doing, when it needs you, and when it's done.</p>
-          ) : (
-            <>
-              <p className="muted">Claude Code, Codex, Copilot CLI, OpenCode, Kilo, Antigravity, T3 Code and ZCode sessions show up by themselves. Connect Claude Code to answer it from here too: Aru adds a few small hooks to its settings and keeps a backup.</p>
-              <ConnectClaude onDone={refreshUsage} />
-            </>
-          )}
+          <p className="muted">Start Claude Code, Codex, Copilot CLI, OpenCode, Kilo, Antigravity, T3 Code or ZCode and each session shows up here: what it's doing, when it needs you, and when it's done.</p>
+          <EmptyOffer claude={!!usage && !usage.claude_connected} onClaude={refreshUsage} />
           <LocalOnly />
         </div>
       </div>
@@ -104,6 +98,48 @@ export function AgentsPanel() {
       {judge}
       <LocalOnly />
     </div>
+  );
+}
+
+/** With nothing running, the agents on this computer that aren't connected
+ *  yet: sessions started after connecting ask here from the first request. */
+function EmptyOffer({ claude, onClaude }: { claude: boolean; onClaude: () => unknown }) {
+  const { s } = useSettings();
+  const here = useAsync(() => api.agentsHere()).data;
+  if (!here) return null;
+  const rest = here.filter((t): t is OtherTool => t !== "claude");
+  const askClaude = claude && (here.includes("claude") || !rest.length);
+  return (
+    <>
+      {(askClaude || rest.some((t) => s[`agents.${t}`] !== "1")) && <p className="muted">Connect the ones you use to answer them from here too. Aru adds a few small hooks to their settings.</p>}
+      <div className="agents-offer">
+        {askClaude && <ConnectClaude onDone={onClaude} />}
+        {rest.map((t) => (
+          <ConnectAgent key={t} tool={t} />
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** "Connect Codex" and the like; then what is left to do, if anything. */
+export function ConnectAgent({ tool }: { tool: OtherTool }) {
+  const codex = useCodexApprove();
+  const link = useLinkApprove(tool as LinkedTool);
+  const { on, err, busy, set } = tool === "codex" ? codex : link;
+  const left = tool === "codex" ? (codex.heard ? null : CODEX_TRUST) : link.fresh ? linkNote(tool) : null;
+  if (on) return left && <p className="faint">{left}</p>;
+  return (
+    <>
+      <button className="btn sm" disabled={busy} onClick={() => set(true)}>
+        Connect {AGENT_APP[tool]}
+      </button>
+      {err && (
+        <p className="err" role="alert">
+          {err}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -442,9 +478,11 @@ export function useCodexApprove() {
 /** Agents whose requests come here once Aru has put a small hook or plugin into
  *  their folder. */
 export type LinkedTool = "copilot" | "antigravity" | "opencode" | "kilo";
+/** Every agent but Claude Code that can be answered here. */
+export type OtherTool = LinkedTool | "codex";
 
 /** They load it when a session starts. */
-export const linkNote = (tool: LinkedTool) => `Works in ${AGENT_APP[tool]} sessions you start from now on.`;
+export const linkNote = (tool: LinkedTool) => `Works in ${AGENT_APP[tool]} sessions you start from now on. Restart the ones already open.`;
 
 /** Claude Code's sessions show by themselves; answering them needs its hooks.
  *  Connecting switched answering on only from 0.3.43, so whoever connected
@@ -478,23 +516,15 @@ function ClaudeHint({ agents }: { agents: Agent[] }) {
 /** The same offer for the others, until it's taken. */
 function LinkHint({ tool, agents }: { tool: LinkedTool; agents: Agent[] }) {
   const link = useLinkApprove(tool);
-  // Say once that open sessions need a restart, then leave the board alone.
-  const [fresh, setFresh] = useState(false);
-  if (!agents.some((a) => a.tool === tool) || (link.on && !fresh)) return null;
+  // Open sessions need a restart: said until a new one is heard.
+  if (!agents.some((a) => a.tool === tool) || (link.on && !link.fresh)) return null;
   return (
     <div className="codex-hint">
       <p className={link.err ? "err grow" : "faint grow"} role={link.err ? "alert" : undefined}>
         {link.err ?? (link.on ? linkNote(tool) : `Allow or Deny ${AGENT_APP[tool]}'s requests here too.`)}
       </p>
       {!link.on && (
-        <button
-          className="btn sm"
-          disabled={link.busy}
-          onClick={() => {
-            setFresh(true);
-            link.set(true);
-          }}
-        >
+        <button className="btn sm" disabled={link.busy} onClick={() => link.set(true)}>
           Connect {AGENT_APP[tool]}
         </button>
       )}
@@ -514,7 +544,7 @@ export function useLinkApprove(tool: LinkedTool) {
       .catch((e) => setErr(errText(e)))
       .finally(() => setBusy(false));
   };
-  return { on: s[`agents.${tool}`] === "1", err, busy, set };
+  return { on: s[`agents.${tool}`] === "1", fresh: s[`agents.${tool}_fresh`] === "1", err, busy, set };
 }
 
 /** "Approve from the notch" for the Settings view. */

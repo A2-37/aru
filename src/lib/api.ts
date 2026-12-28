@@ -416,6 +416,8 @@ export const api = {
   agentsAnswer: (id: number, answers: Record<string, string[]>) => call<boolean>("agents_answer", { id, answers }),
   agentsAnswerPlan: (id: number, choice: PlanChoice, note: string) => call<boolean>("agents_answer_plan", { id, choice, note }),
   agentsShow: (id: string) => call<void>("agents_show", { id }),
+  /** Agents run on this computer that can be answered from the notch. */
+  agentsHere: () => call<AgentTool[]>("agents_here"),
   codexConnect: () => call<void>("codex_connect"),
   codexDisconnect: () => call<void>("codex_disconnect"),
   agentConnect: (tool: "copilot" | "antigravity" | "opencode" | "kilo") => call<void>("agent_connect", { tool }),
