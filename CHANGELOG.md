@@ -5,6 +5,7 @@ Notable changes are summarized here. See the linked release notes for details.
 ## [Unreleased]
 
 - **Linux:** **On Hyprland the notch always comes back** after the command bar closes. Now and then it stayed away until Aru was started again.
+- **The command bar knows more cities.** `3pm in são paulo`, `kathmandu`, `hanoi` and `hawaii` get an answer, and Pune is no longer written PUNE. Thanks to @jay23606.
 
 ## [0.3.43](docs/releases/v0.3.43.md)
 
