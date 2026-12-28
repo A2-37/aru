@@ -943,6 +943,13 @@ const w = window as any;
 const which = new URLSearchParams(location.search).get("w");
 const label = which === "notch" ? "notch" : which === "overlay" ? "tool-ovl-0" : "main";
 w.__TAURI_INTERNALS__.metadata = { currentWindow: { label }, currentWebview: { windowLabel: label, label } };
+// What the page listens to by now, for scripts/demo-check.mjs: an event sent before that is lost.
+const hears: Set<string> = (w.__aruHears = new Set());
+const invoke = w.__TAURI_INTERNALS__.invoke;
+w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any, options: unknown) => {
+  if (cmd === "plugin:event|listen") hears.add(args.event);
+  return invoke(cmd, args, options);
+};
 w.__aruEmit = (event: string, payload: unknown) => emit(event, payload);
 w.__aruAgents = AGENTS;
 w.__aruAgentsChanged = agentsChanged;
