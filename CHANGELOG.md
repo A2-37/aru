@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Linux:** **Less work while nobody's at the computer.** New readings on the closed notch change in place instead of sliding in. On a computer without a graphics card, Aru's idle processor use fell from about 8% of one core to under 2%.
+
 ## [0.3.44](docs/releases/v0.3.44.md)
 
 - **Connect Codex, Copilot, OpenCode, Kilo or Antigravity from the start.** The tour and the empty Agents panel only offered Claude Code; the others appeared once a session was open, which was then too old to answer from the notch. Aru now offers the agents you have, and reminds you to restart sessions that were already open.
