@@ -45,6 +45,11 @@ fn main() {
         aru_lib::usage::run_statusline();
         return;
     }
+    // `aru.exe --aru-goodbye`: the Windows uninstaller, before it deletes Aru (goodbye.rs).
+    if args.get(1).map(String::as_str) == Some("--aru-goodbye") {
+        aru_lib::goodbye::run();
+        return;
+    }
     // `aru --adopt-signins`: an update taking over the saved sign-ins (signins.rs).
     #[cfg(target_os = "macos")]
     if args.get(1).map(String::as_str) == Some("--adopt-signins") {

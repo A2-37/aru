@@ -18,6 +18,7 @@ pub mod features;
 pub mod diagnose;
 pub mod hang;
 mod google;
+pub mod goodbye;
 mod chrome;
 mod launcher;
 #[cfg(target_os = "linux")]

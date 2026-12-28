@@ -880,6 +880,16 @@ await scenario("P06-claude-without-setup", "w=notch&fixture=claude-files", async
   return "";
 });
 
+await scenario("P06-claude-connected-before", "w=notch&fixture=claude-connected", async (page) => {
+  await openBoard(page, "Agents");
+  const offer = page.getByText("Allow or Deny Claude Code's requests here too.");
+  if (!(await offer.count())) return "answering is off, and nothing says so";
+  await page.getByRole("button", { name: "Turn on", exact: true }).click();
+  await page.evaluate(() => window.__aruEmit("settings:changed", ["agents.approve", "1"]));
+  await page.clock.runFor(500);
+  return (await offer.count()) ? "still offered once it's on" : "";
+});
+
 // T00: start, pause, resume and stop a timer.
 await scenario("T00-timer-controls", "w=notch", async (page) => {
   await openBoard(page, "Timers");
@@ -1226,6 +1236,21 @@ await scenario("F01-fresh-skip-tour", "fresh", async (page) => {
   if (await page.getByRole("dialog").count()) return "a dialog appeared after skipping the tour";
   if (await page.getByText(/app password|add (an )?email|sign in to/i).count()) return "an email sign-in prompt appeared after skipping the tour";
   return "";
+});
+// F03: the notch waves until it has been opened, and not after.
+await scenario("F03-tour-stops-waving", "fresh", async (page) => {
+  await page.getByRole("button", { name: /Skip tour/ }).waitFor({ timeout: 3000 });
+  await page.evaluate(() => {
+    const t = window.__TAURI_INTERNALS__, real = t.invoke;
+    window.waves = 0;
+    t.invoke = (cmd, args, ...rest) => { if (args?.event === "notch:alert") window.waves++; return real(cmd, args, ...rest); };
+  });
+  const waves = async () => { await page.evaluate(() => { window.waves = 0; }); await page.clock.runFor(14_000); return page.evaluate(() => window.waves); };
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  if (!(await waves())) return "it never waves";
+  await page.evaluate(() => window.__aruEmit("tour:notch-opened", null));
+  await page.getByText("You opened it").waitFor({ timeout: 3000 });
+  return (await waves()) ? "still says Hover me after it was opened" : "";
 });
 // F02: a button on the notch opens what it names, without an account, and
 // the tour gets out of its way.

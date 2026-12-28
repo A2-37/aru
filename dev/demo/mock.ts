@@ -799,6 +799,10 @@ if (fixture === "claude-files") {
   const usage = responses.usage_snapshot(null);
   responses.usage_snapshot = () => ({ ...usage, claude: null, claude_connected: false });
 }
+if (fixture === "claude-connected") {
+  // P06: connected by an older Aru, which left answering off without a word.
+  delete SETTINGS["agents.approve"];
+}
 if (fixture === "collision") {
   // The review's case: agent A asks, a new song starts, agent B asks, then
   // A's wait runs out (A stays waiting, but only the terminal can answer it).

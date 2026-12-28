@@ -446,10 +446,27 @@ export type LinkedTool = "copilot" | "antigravity" | "opencode" | "kilo";
 /** They load it when a session starts. */
 export const linkNote = (tool: LinkedTool) => `Works in ${AGENT_APP[tool]} sessions you start from now on.`;
 
-/** Claude Code's sessions show by themselves; answering them needs its hooks. */
+/** Claude Code's sessions show by themselves; answering them needs its hooks.
+ *  Connecting switched answering on only from 0.3.43, so whoever connected
+ *  before that and never chose is offered it here. */
 function ClaudeHint({ agents }: { agents: Agent[] }) {
   const { usage, refreshUsage } = useNotch();
-  if (!usage || usage.claude_connected || !agents.some((a) => a.tool === "claude")) return null;
+  const { s } = useSettings();
+  const approve = useAgentApprove();
+  if (!usage || !agents.some((a) => a.tool === "claude")) return null;
+  if (usage.claude_connected) {
+    if (s["agents.approve"]) return null;
+    return (
+      <div className="codex-hint">
+        <p className={approve.err ? "err grow" : "faint grow"} role={approve.err ? "alert" : undefined}>
+          {approve.err ?? "Allow or Deny Claude Code's requests here too."}
+        </p>
+        <button className="btn sm" onClick={() => approve.set(true)}>
+          Turn on
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="codex-hint">
       <p className="faint grow">Connect Claude Code to answer its questions here and see its limits.</p>

@@ -9,6 +9,8 @@ on:
   pull_request:
     paths:
       - src-tauri/src/updater.rs
+      - src-tauri/src/goodbye.rs
+      - src-tauri/windows/hooks.nsh
       - scripts/update-smoke.mjs
       - .github/workflows/update-smoke.yml
 
@@ -60,6 +62,32 @@ jobs:
           $setup = Get-Item src-tauri/target/release/bundle/nsis/*_0.0.1_x64-setup.exe
           $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+
+      # Aru connected to Claude Code, then removed: only what the user had is
+      # left. Installed again, it connects again by itself.
+      - name: Remove it, and install it again
+        shell: pwsh
+        run: |
+          $aru = "$env:LOCALAPPDATA\Aru\aru.exe"
+          $data = "$env:APPDATA\dev.aru.app"
+          $file = "$HOME\.claude\settings.json"
+          New-Item -ItemType Directory -Force "$HOME\.claude", $data | Out-Null
+          '{"type":"command","command":"my-status"}' | Set-Content "$data\statusline-prev.json"
+          $hook = @{ type = 'command'; command = $aru; args = @('--aru-hook') }
+          $mine = @{ type = 'command'; command = 'mine.sh' }
+          @{ model = 'opus'; statusLine = @{ type = 'command'; command = "`"$aru`" --aru-statusline" }; hooks = @{ Stop = @(@{ hooks = @($hook) }, @{ hooks = @($mine) }) } } | ConvertTo-Json -Depth 9 | Set-Content $file
+          Start-Process "$env:LOCALAPPDATA\Aru\uninstall.exe" '/S' -Wait
+          foreach ($i in 1..60) { if (-not (Test-Path $aru)) { break }; Start-Sleep 1 }
+          if (Test-Path $aru) { throw "Aru is still there" }
+          $left = Get-Content $file -Raw
+          $left
+          if ($left -match 'aru' -or $left -notmatch 'mine.sh' -or $left -notmatch 'my-status' -or $left -notmatch 'opus') { throw "not what the user had" }
+          $p = Start-Process (Get-Item src-tauri/target/release/bundle/nsis/*_0.0.1_x64-setup.exe) -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+          Start-Process $aru -ArgumentList '--background'
+          foreach ($i in 1..60) { if ((Get-Content $file -Raw) -match '--aru-hook') { break }; Start-Sleep 1 }
+          Get-Process aru -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ((Get-Content $file -Raw) -notmatch '--aru-hook') { throw "not connected again" }
 
       - name: Fail one install, recover, then update to the latest release
         shell: pwsh
