@@ -1,0 +1,24 @@
+// Where some words are on the screen, in points from its top left: "x y" of
+// their middle. Reads a picture of the screen, so it finds what a person sees.
+//
+//   mac-find <picture of the whole screen> <words>
+import AppKit
+import Vision
+
+let words = CommandLine.arguments[2]
+guard let image = NSImage(contentsOfFile: CommandLine.arguments[1])?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(2) }
+let look = VNRecognizeTextRequest()
+look.recognitionLevel = .accurate
+look.usesLanguageCorrection = false
+try VNImageRequestHandler(cgImage: image).perform([look])
+let screen = NSScreen.screens[0].frame
+// A button's own words first: "Next" is also a word in a sentence.
+let seen = (look.results ?? []).compactMap { r in r.topCandidates(1).first.map { (r, $0) } }
+if let (place, text) = seen.first(where: { $0.1.string == words }) ?? seen.first(where: { $0.1.string.contains(words) }), let range = text.string.range(of: words) {
+    let box = (try? text.boundingBox(for: range))??.boundingBox ?? place.boundingBox
+    print(Int(box.midX * screen.width), Int((1 - box.midY) * screen.height))
+    exit(0)
+}
+let all = seen.map { $0.1.string }
+FileHandle.standardError.write("no \"\(words)\" among: \(all.joined(separator: " | "))\n".data(using: .utf8)!)
+exit(1)

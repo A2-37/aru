@@ -45,6 +45,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pillow
+      - run: npm install -g @anthropic-ai/claude-code
       - name: Walk through
         run: node scripts/walkthrough.mjs src-tauri/target/debug/aru.exe
       - uses: actions/upload-artifact@v7

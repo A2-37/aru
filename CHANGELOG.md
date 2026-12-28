@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+## [0.3.43](docs/releases/v0.3.43.md)
+
 - **Connect Claude Code and you can answer it from the notch right away.** The button said so, but answering stayed off until you found a switch in Settings. Connected before? The Agents panel now offers to turn it on.
 - **Removing Aru leaves nothing behind in your coding agents.** Claude Code said "hook failed" under every message once Aru was deleted. On Windows the uninstaller also gives you back your own status line.
 - **The tour stops saying "Hover me"** once you have.
