@@ -213,7 +213,7 @@ jobs:
           for i in $(seq 1 10); do grep -q PermissionRequest "$settings" 2>/dev/null && break; sleep 1; done
           screencapture -x shots/62-tour-connected.png
           grep -q PermissionRequest "$settings" || { cat "$settings"; echo "::error::connected, but its requests don't come to the notch"; exit 1; }
-          press "Done" 10
+          ui key 53; sleep 1
           node scripts/agents-smoke/claude.mjs /tmp/first-run & asking=$!
           sleep 6; ui move 0.5 10; sleep 3
           screencapture -x shots/63-claude-asks.png
