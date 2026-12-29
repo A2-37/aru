@@ -301,6 +301,11 @@ fn release_page(version: String) -> Manual {
     Manual { url: format!("https://github.com/{REPO}/releases/tag/v{version}"), version }
 }
 
+/// Forgets a downloaded update. True if there was one.
+fn withdraw<T>(ready: &Mutex<Option<T>>) -> bool {
+    ready.lock().is_ok_and(|mut r| r.take().is_some())
+}
+
 /// The signed path.
 async fn signed(app: &AppHandle) -> Signed {
     let updater = match app.updater() {
@@ -312,8 +317,14 @@ async fn signed(app: &AppHandle) -> Signed {
     };
     let update = match updater.check().await {
         Ok(Some(u)) => u,
-        Ok(None) if app.state::<Pending>().ready.lock().is_ok_and(|p| p.is_some()) => return Signed::Ready,
-        Ok(None) => return Signed::Current,
+        Ok(None) => {
+            // Taken back since it was downloaded: it must not install itself.
+            if withdraw(&app.state::<Pending>().ready) {
+                log("the downloaded update was withdrawn; dropping it");
+                let _ = app.emit("update:status", status(app));
+            }
+            return Signed::Current;
+        }
         Err(e) => {
             log(&format!("update check failed: {e}"));
             return Signed::None;
@@ -426,6 +437,14 @@ mod tests {
         assert!(state.begin().is_err());
         drop(first);
         assert!(state.begin().is_ok());
+    }
+
+    #[test]
+    fn a_withdrawn_update_is_forgotten() {
+        let ready = Mutex::new(Some("0.3.12"));
+        assert!(withdraw(&ready));
+        assert!(ready.lock().unwrap().is_none());
+        assert!(!withdraw(&ready));
     }
 
     fn release(version: &str) -> Manual {

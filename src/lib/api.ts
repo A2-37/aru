@@ -506,7 +506,8 @@ export const api = {
 
   stats: () => call<Stats>("stats_now"),
   procs: () => call<ProcSnapshot>("procs_snapshot"),
-  procsEnd: (pids: number[]) => call<number>("procs_end", { pids }),
+  /** `file`: end only those still running it. Windows gives numbers out again. */
+  procsEnd: (pids: number[], file?: string) => call<number>("procs_end", { pids, file }),
   startupApps: () => call<StartupItem[]>("startup_apps_list"),
   startupAppSet: (id: string, enabled: boolean) => call<void>("startup_app_set", { id, enabled }),
   startupAppsSettings: () => call<void>("startup_apps_settings"),

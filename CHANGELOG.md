@@ -4,6 +4,8 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+## [0.3.45](docs/releases/v0.3.45.md)
+
 - **Windows:** **Ready for the Microsoft Store.** A copy from the Store updates itself while Aru is running and comes back by itself, and your coding agents stay connected through updates.
 - **Meet Dot.** A tiny cat made of the pill's own lights takes a turn between the readings. It dances when music plays, types along with your agents, naps at night, and now and then finds a star. It moves for about three seconds, then holds still, and it stays away while an agent waits on you. Switch it off under **Ticker** in Settings.
 - **Make Dot yours**, under **Dot** in Settings. Give it a name, a colour and a pace, and choose how often it comes by and what it reacts to. It can be a cat, dog, bunny, bear, duck, ghost, robot or a crab with a beach ball, or draw your own, light by light.
@@ -15,6 +17,8 @@ Notable changes are summarized here. See the linked release notes for details.
 - **More emoji.** Every skin tone: pick yours once, or right-click an emoji for all of its versions. Two new groups have characters (₹ → ∞ ½ é) and text faces like `¯\_(ツ)_/¯`. Anything your computer can't draw stays hidden.
 - **Find emoji by what you mean.** `lol`, `good luck`, `wfh` and `diwali` work, words can be in any order, and a typo like `brithday` still finds 🎂. The command bar's `:` search does the same.
 - **Names for icons, by keyboard too.** Tab to an icon in the open notch to see its name. The emoji groups show theirs as quickly.
+- **An update that was taken back no longer installs itself.** If a downloaded version is withdrawn before it goes in, Aru drops it at the next check.
+- **`14 day` is now `14 days`** in the command bar's answers, and so are the other units written as words. Thanks to @jay23606.
 
 ## [0.3.44](docs/releases/v0.3.44.md)
 
