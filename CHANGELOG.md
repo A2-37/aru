@@ -4,6 +4,9 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Dot has its own switch**, under **Dot** in Settings. If you had picked your ticker readings before 0.3.45, Dot never came by, and nothing said why.
+- **Quick changes in Settings stay.** When saving was slow, a letter typed or a choice made right after another could be undone.
+
 ## [0.3.46](docs/releases/v0.3.46.md)
 
 - **Take your events with you.** The new button beside **New event** saves My events as an .ics file in Downloads, ready for another calendar app. Thanks to @Nitjsefnie.

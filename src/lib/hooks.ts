@@ -116,6 +116,13 @@ export async function saveSetting(key: string, value: string) {
   if (settings[key] !== value) applySetting(key, value);
 }
 
+/** What this window saved and hasn't heard back about yet, oldest first. */
+const sent = new Map<string, string[]>();
+function heard(key: string, value: string) {
+  const mine = sent.get(key) ?? [];
+  const i = mine.indexOf(value);
+  if (i >= 0) mine.splice(i, 1);
+}
 let listening = false;
 let loadFailures = 0;
 let retryTimer: number | undefined;
@@ -137,7 +144,13 @@ function ensureLoaded() {
   loaded = true;
   if (!listening) {
     listening = true;
-    on<[string, string]>("settings:changed", ([k, v]) => applySetting(k, v));
+    // News comes in the order things were saved, but late. Until it has caught
+    // up with this window's last save, it would undo what was just typed or picked.
+    on<[string, string]>("settings:changed", ([k, v]) => {
+      const mine = sent.get(k) ?? [];
+      mine.splice(0, mine.indexOf(v) + 1);
+      if (!mine.length) applySetting(k, v);
+    });
   }
   api
     .settingsAll()
@@ -170,10 +183,14 @@ export function useSettings() {
   const set = useCallback(async (key: string, value: string) => {
     const before = settings[key];
     applySetting(key, value);
+    sent.set(key, [...(sent.get(key) ?? []), value]);
     try {
       await api.settingsSet(key, value);
+      // The news follows at once. Should it ever get lost, stop waiting for it.
+      window.setTimeout(() => heard(key, value), 5000);
     } catch (e) {
       // Not saved: show what's really stored, unless it was changed again since.
+      heard(key, value);
       if (settings[key] === value) applySetting(key, before);
       throw e;
     }
