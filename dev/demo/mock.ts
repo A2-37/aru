@@ -404,6 +404,10 @@ const responses: Record<string, (a: any) => unknown> = {
     void emit("calendar:changed", null);
     return e.id;
   },
+  my_events_export: () => {
+    if (!MINE.length) throw "You haven't added any events of your own yet.";
+    return "C:\\Users\\you\\Downloads\\Aru events 2026-12-28.ics";
+  },
   my_event_delete: (a) => {
     MINE.splice(MINE.findIndex((x) => x.id === a.id), 1);
     void emit("calendar:changed", null);

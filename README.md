@@ -102,6 +102,7 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 ### 0.3.46 · Next
 
 - **Clearer Mouse helpers.** On Windows the screen no longer turns whitish while click rings are on.
+- **Take your events with you.** Save My events as a file that other calendar apps can open.
 
 ### Later · No version yet
 

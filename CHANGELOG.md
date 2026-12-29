@@ -4,6 +4,9 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Take your events with you.** The new button beside **New event** saves My events as an .ics file in Downloads, ready for another calendar app. Thanks to @Nitjsefnie.
+- `20 pounds to usd` in the command bar now means money. `5 pounds to kg` is still weight. Thanks to @jay23606.
+
 ## [0.3.45](docs/releases/v0.3.45.md)
 
 - **Windows:** **Ready for the Microsoft Store.** A copy from the Store updates itself while Aru is running and comes back by itself, and your coding agents stay connected through updates.
