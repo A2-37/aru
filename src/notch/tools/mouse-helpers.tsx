@@ -9,6 +9,7 @@ import { Switch } from "../../ui/controls";
 type Status = {
   clickLock: boolean;
   windows: boolean;
+  manyScreens: boolean;
   keys: { jump: KeyStatus; rings: KeyStatus; cross: KeyStatus };
 };
 
@@ -53,7 +54,7 @@ function MouseScreen({ fail }: ToolCtx) {
     <div className="sk">
       <div className="sk-cols">
         <Helper icon={Locate} name="Find my pointer" {...saved("find")} action={tryIt("spotlight")}>
-          Tap {ctrl} twice to dim the screen around it.
+          Lost it? Tap {ctrl} twice: everything but the pointer goes dark for a moment.
         </Helper>
         <Helper
           icon={LocateFixed}
@@ -66,20 +67,22 @@ function MouseScreen({ fail }: ToolCtx) {
           }}
           action={tryIt("follow")}
         >
-          Tap {ctrl} twice, then Shift. Shift, Esc or {ctrl} twice ends it.
+          An orange ring stays on the pointer. Tap {ctrl} twice, then Shift. Shift, Esc or {ctrl} twice ends it.
         </Helper>
         <Helper icon={Expand} name="Wrap around the edges" {...saved("wrap")}>
-          Push past the left edge to come back on the right.
+          Push the pointer off the left edge and it comes back on the right.
         </Helper>
         <Helper icon={MousePointerClick} name="Click rings" {...saved("rings")} status={d?.keys.rings}>
-          A ring on every click, for recordings and calls.
+          A small orange ring shows wherever you click, so people watching a recording or call can follow.
         </Helper>
         <Helper icon={Crosshair} name="Crosshairs" {...saved("cross")} status={d?.keys.cross}>
-          Lines across the screen through the pointer.
+          Orange lines across the whole screen that meet at the pointer.
         </Helper>
-        <Helper icon={Navigation} name="Pointer jump" action={tryIt("jump")} status={d?.keys.jump}>
-          A small map of your screens: click to go there.
-        </Helper>
+        {d?.manyScreens && (
+          <Helper icon={Navigation} name="Pointer jump" action={tryIt("jump")} status={d.keys.jump}>
+            A small map of all your screens: click a spot and the pointer lands there.
+          </Helper>
+        )}
         {d?.windows && (
           <>
             <Helper icon={Lock} name="Click lock" on={d.clickLock} onChange={(v) => void run("click-lock", { on: v })}>

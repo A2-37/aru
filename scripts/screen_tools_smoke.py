@@ -14,7 +14,7 @@ import time
 from ctypes import wintypes
 
 import psutil
-from PIL import ImageGrab
+from PIL import ImageChops, ImageGrab
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.SetProcessDPIAware()
@@ -176,6 +176,41 @@ def warmth(x, y, by=45):
     return [r - b for r, _, b in img.getdata()]
 
 
+def tinted(before, after):
+    """Share of the screen (in %) whose colours changed between two pictures."""
+    r, g, b = ImageChops.difference(before, after).split()
+    most = ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()
+    return 100 * sum(most[6:]) / sum(most)
+
+
+def screen():
+    return ImageGrab.grab().convert("RGB")
+
+
+def painted(h):
+    """Share (in %) of a see-through window that has a colour of its own.
+
+    On some PCs Windows adds that colour to everything below it. This machine
+    doesn't show that, so the window itself is looked at too."""
+    gdi32 = ctypes.WinDLL("gdi32")
+    for f in (user32.GetDC, gdi32.CreateCompatibleDC, gdi32.CreateCompatibleBitmap, gdi32.SelectObject):
+        f.restype = ctypes.c_void_p
+    p = ctypes.c_void_p
+    left, top, right, bottom = rect(h)
+    w, ht = right - left, bottom - top
+    src = p(user32.GetDC(None))
+    dc = p(gdi32.CreateCompatibleDC(src))
+    bmp = p(gdi32.CreateCompatibleBitmap(src, w, ht))
+    gdi32.SelectObject(dc, bmp)
+    gdi32.PatBlt(dc, 0, 0, w, ht, 0x42)  # BLACKNESS
+    ok = user32.PrintWindow(wintypes.HWND(h), dc, 2)
+    spots = [gdi32.GetPixel(dc, x, y) & 0xFFFFFF for y in range(5, ht, 40) for x in range(5, w, 40)]
+    gdi32.DeleteDC(dc)
+    gdi32.DeleteObject(bmp)
+    user32.ReleaseDC(None, src)
+    return 100 * sum(1 for c in spots if c) / len(spots) if ok else 100
+
+
 def shot(name):
     ImageGrab.grab(all_screens=True).save(os.path.join(SHOTS, f"{name}.png"))
 
@@ -257,8 +292,14 @@ try:
     check("zoom opens, draws, closes", ok and closed)
 
     # ---- crosshairs on and off
+    move(W / 3, H / 3)
+    time.sleep(0.6)
+    plain = screen()
     chord(VK_LWIN, VK_MENU, ord("X"))
     ok = wait(overlay_visible, 8, "crosshairs")
+    time.sleep(1)
+    part = tinted(plain, screen())
+    check("crosshairs leave the rest of the screen's colours alone", ok and part < 5, f"{part:.1f}% of the screen changed")
     move(W / 3, H / 3)
     time.sleep(0.6)
     shot("crosshairs")
@@ -266,12 +307,29 @@ try:
     off = wait(lambda: not overlay_visible(), 4, "crosshairs off")
     check("crosshairs toggle", ok and off)
 
-    # ---- click rings
+    # ---- click rings: a see-through window that must not tint the screen,
+    # and a ring that shows after a quick click and is gone a moment later
+    move(W / 2, H / 2)
+    time.sleep(0.6)
+    plain = screen()
     chord(VK_LWIN, VK_MENU, ord("H"))
     ok = wait(overlay_visible, 8, "click rings")
+    time.sleep(1)
+    part = tinted(plain, screen())
+    shot("rings-on")
+    check("click rings leave the screen's colours alone", ok and part < 5, f"{part:.1f}% of the screen changed")
+    own = painted(overlay_window()) if ok else 100
+    check("click rings' window has no colour of its own", own < 5, f"{own:.1f}% of it is painted")
+    cold = warmth(W / 2, H / 2)
     click(W / 2, H / 2)
-    time.sleep(0.15)
+    lit = 0
+    for _ in range(8):  # it grows and fades within 0.65 s
+        lit = max(lit, sum(1 for a, b in zip(cold, warmth(W / 2, H / 2)) if b - a > 40))
+        time.sleep(0.03)
     shot("click-ring")
+    time.sleep(1)
+    left = sum(1 for a, b in zip(cold, warmth(W / 2, H / 2)) if b - a > 40)
+    check("a quick click shows a ring that fades", lit > 100 and left < 20, f"ring px={lit}, left={left}")
     chord(VK_LWIN, VK_MENU, ord("H"))
     off = wait(lambda: not overlay_visible(), 4, "click rings off")
     check("click rings toggle", ok and off)
@@ -464,19 +522,13 @@ try:
     print("CPU, % of one core:", ", ".join(f"{k} {v:.1f}" for k, v in cost.items()))
     wait(lambda: not overlay_visible(), 4, "crosshairs off")
 
-    # ---- pointer jump: click right of centre on the map
-    move(W / 2, H / 2)
+    # ---- pointer jump: not on one screen, and its keys (Win+Alt+J) are free
+    # for other apps (two_screens_smoke.py tries it with two)
+    free = bool(user32.RegisterHotKey(None, 1, 0x0001 | 0x0008, ord("J")))
+    user32.UnregisterHotKey(None, 1)
     chord(VK_LWIN, VK_MENU, ord("J"))
-    ok = wait(overlay_visible, 8, "jump map")
-    time.sleep(1.5)
-    shot("jump")
-    scale = min(560 / W, 320 / H)
-    click(W / 2 + 100, H / 2)
-    time.sleep(0.5)
-    x, _ = cursor()
-    want = W / 2 + 100 / scale
-    check("pointer jump moves the pointer", ok and abs(x - want) < 40, f"x={x} want~{want:.0f}")
-    wait(lambda: not overlay_visible(), 4, "jump to close")
+    time.sleep(3)
+    check("no pointer jump on one screen", free and not overlay_visible(), f"keys free: {free}")
 
     # ---- wrap around the edges
     move(W / 2, H / 2)
