@@ -335,9 +335,8 @@ pub fn clipboard_calendar_link() -> Option<String> {
 
 #[tauri::command(async)]
 pub fn account_remove(app: AppHandle, state: State<AppState>, email: String) -> R<()> {
-    if mail::kind_of(&state, &email) == "imap" {
-        mail::forget(&email);
-    }
+    // Whatever kind it is now: it may have had an app password before.
+    mail::forget(&email);
     oauth::remove_account(&state, &email)?;
     if let Ok(mut c) = state.cache.lock() {
         c.mail.forget(&email);

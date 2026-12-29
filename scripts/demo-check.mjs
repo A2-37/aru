@@ -922,6 +922,30 @@ await scenario("P05-copilot-and-opencode", "w=notch&fixture=more-agents", async 
   return "";
 });
 
+// P05: when one request goes away, the next moves up under the pointer. The
+// second half of a double click must not answer that one (issue #727).
+await scenario("P05-double-click-answers-one", "w=notch&fixture=more-agents", async (page) => {
+  await openBoard(page, "Agents");
+  await page.getByRole("region", { name: /blog asks for permission/ }).waitFor();
+  const second = await page.evaluate(async () => {
+    const allow = (who) => [...document.querySelectorAll("section.ask")].find((s) => s.getAttribute("aria-label").startsWith(who))?.querySelector(".ask-btns .primary");
+    allow("shop").click();
+    const end = performance.now() + 5000;
+    while (allow("shop") && performance.now() < end) await new Promise((r) => setTimeout(r, 5));
+    if (allow("shop")) return "the first request is still there";
+    if (allow("blog").getBoundingClientRect().height < 1) return "the second request isn't on screen";
+    allow("blog").click();
+    return "";
+  });
+  if (second) return second;
+  await page.waitForTimeout(300);
+  const kilo = page.getByRole("region", { name: /blog asks for permission/ });
+  if (!(await kilo.count())) return "one double click answered two requests";
+  await kilo.getByRole("button", { name: "Allow once" }).click(); // waits until it can be pressed
+  await kilo.waitFor({ state: "detached" });
+  return "";
+});
+
 // P07: someone new who uses Codex and Copilot is offered those before any
 // session is open, on the board and in the tour. (Only Claude Code was.)
 await scenario("P07-connect-before-a-session", "w=notch&fresh&here=codex,copilot", async (page) => {
@@ -2107,6 +2131,25 @@ await scenario("E02-yearly-event", "", async (page) => {
   await page.getByRole("dialog").waitFor({ state: "detached" });
   const saved = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("my_event_get", { id: 1 }));
   return saved?.repeat === "yearly" ? "" : `saved to repeat "${saved?.repeat}"`;
+});
+
+// E04 (issue #728): an app password copied before this account's turn stays
+// where it is; one copied now is filled in and connects by itself.
+await scenario("E04-old-app-password", "", async (page) => {
+  await page.evaluate(() => (window.__aruClipboard = "oldp assw ordo fice"));
+  await section(page, "Settings");
+  await page.getByRole("button", { name: "Other email" }).click();
+  const email = page.getByRole("textbox", { name: /email/i }).first();
+  await email.fill("sam@fastmail.example");
+  const pw = page.getByLabel("App password");
+  await pw.waitFor();
+  await page.waitForTimeout(2600);
+  if (await page.evaluate(() => window.__aruAdded)) return "signed in with a password copied for another account";
+  if (await pw.inputValue()) return "filled in a password copied for another account";
+  await page.evaluate(() => (window.__aruClipboard = "fres hpas swor dnow"));
+  await page.waitForFunction(() => window.__aruAdded);
+  const got = await page.evaluate(() => `${window.__aruAdded.email} ${window.__aruAdded.password}`);
+  return got === "sam@fastmail.example fres hpas swor dnow" ? "" : `connected with ${got}`;
 });
 
 // E03 (issue #101): My events saved as a file, and nothing to save said plainly.
