@@ -114,7 +114,7 @@ done
 # Closed and opened again at once: it keeps the keyboard (#746).
 "$aru" --command-bar; sleep 2; say "k !" .1; "$aru" --command-bar; sleep 2
 [ "$(front)" = Aru ] || fail "the command bar lost the keyboard when opened again at once"
-say "k !" .6; say "k !" 2
+say "k !" 2
 [ "$(front)" = foot ] || fail "the app didn't get the keyboard back after a quick reopening"
 # Hyprland sometimes misses that the notch is shown again after the bar (seen
 # in one of a hundred runs). Taken off the screen in that moment, it must
