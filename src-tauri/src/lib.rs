@@ -615,6 +615,7 @@ pub fn run() {
             commands::calendar_status,
             commands::my_event_get,
             commands::my_event_save,
+            commands::my_events_export,
             commands::gcal_event_create,
             commands::my_event_delete,
             commands::money_sync,

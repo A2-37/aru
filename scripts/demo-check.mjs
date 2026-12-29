@@ -2109,6 +2109,20 @@ await scenario("E02-yearly-event", "", async (page) => {
   return saved?.repeat === "yearly" ? "" : `saved to repeat "${saved?.repeat}"`;
 });
 
+// E03 (issue #101): My events saved as a file, and nothing to save said plainly.
+await scenario("E03-export-events", "", async (page) => {
+  await section(page, "Calendar");
+  const save = page.getByRole("button", { name: "Export .ics" });
+  await save.click();
+  await page.getByRole("alert").filter({ hasText: "You haven't added any events" }).waitFor();
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("my_event_save", { event: { id: 0, title: "Dentist", start: 1796288400, end: 1796292000, all_day: false, link: "", location: "", notes: "", color: "", repeat: "" } }));
+  await save.click();
+  await page.getByText(/My events are saved in Downloads, as Aru events .*\.ics/).waitFor();
+  await page.screenshot({ path: `${OUT}/event-export.png` });
+  await page.getByRole("status").getByRole("button", { name: "Close" }).click();
+  return (await page.getByText("My events are saved").count()) ? "Close left the notice there" : "";
+});
+
 // B01: the command bar. Something to pick before typing, and no wild guesses
 // once something really matches.
 await scenario("B01-command-bar", "w=notch", async (page) => {
