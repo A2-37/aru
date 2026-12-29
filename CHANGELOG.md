@@ -6,6 +6,9 @@ Notable changes are summarized here. See the linked release notes for details.
 
 - **Take your events with you.** The new button beside **New event** saves My events as an .ics file in Downloads, ready for another calendar app. Thanks to @Nitjsefnie.
 - `20 pounds to usd` in the command bar now means money. `5 pounds to kg` is still weight. Thanks to @jay23606.
+- **Windows:** **No more whitish film over the screen** while Click rings, Crosshairs, Find my pointer or another mouse helper is on. The panel also says more plainly what each one does.
+- **Click rings show with animations switched off.** With reduced motion on, a click drew no ring; now it shows one that doesn't move.
+- **Pointer jump shows only with two or more screens.** It comes and goes as you plug a screen in or out, and with one screen its shortcut is free for other apps. Your shortcut is kept.
 
 ## [0.3.45](docs/releases/v0.3.45.md)
 
