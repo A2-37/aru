@@ -47,6 +47,7 @@ pub fn find<'a>(typed: &str, list: &'a [Snippet]) -> Option<&'a Snippet> {
 }
 
 /// Whether the typed text ends partway through a shortcut.
+#[cfg(any(windows, test))]
 pub fn partway(typed: &str, list: &[Snippet]) -> bool {
     list.iter().any(|s| s.trigger.char_indices().skip(1).any(|(i, _)| typed.ends_with(&s.trigger[..i])))
 }

@@ -12,6 +12,12 @@ Notable changes are summarized here. See the linked release notes for details.
 - **Vault** keeps a note's file permissions on Mac and Linux, and never saves over a note it can't read.
 - **Money:** entries you corrected by hand survive when Aru goes back to its daily copy.
 - **Windows:** clicking somewhere else halfway through a snippet's shortcut no longer erases text there.
+- **A shortcut that can't do its job says why.** The ruler, zoom, pointer jump and window layouts did nothing when something was in the way. The notch now tells you.
+- **Clipboard history and Screen time have one answer.** Switched off under Features, they still said On under Privacy and in their panels. On now really turns them on.
+- **Calendar by keyboard.** Event windows take the keyboard, keep it while they're open and give it back when they close.
+- **Weather:** a new town shows on the notch at once, not at the next refresh.
+- **Mac:** App sets and window layouts ask for Accessibility access instead of waiting 20 seconds per app, the ruler and zoom ask for Screen Recording access instead of showing a bare desktop, and Key remapper no longer offers eight media keys it can't change.
+- **Linux:** closing the notch and opening it again quickly on Wayland no longer takes the keyboard away.
 - **Google sign-in:** Cancel also works at the last moment, and removing an account forgets its older app password and calendar link too.
 
 ## [0.3.45](docs/releases/v0.3.45.md)

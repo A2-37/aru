@@ -2166,6 +2166,58 @@ await scenario("E03-export-events", "", async (page) => {
   return (await page.getByText("My events are saved").count()) ? "Close left the notice there" : "";
 });
 
+// E05 (issue #741): the calendar's windows take the keyboard, keep it and give it back.
+await scenario("E05-calendar-keyboard", "", async (page) => {
+  await section(page, "Calendar");
+  const inside = () => page.evaluate(() => !!document.activeElement?.closest("[role=dialog]"));
+  const name = () => page.evaluate(() => document.activeElement?.textContent?.trim() || document.activeElement?.tagName);
+  const chip = page.locator(".week button").filter({ hasText: /\w/ }).first();
+  await chip.focus();
+  const from = await name();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  for (const key of ["Tab", "Shift+Tab"]) {
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press(key);
+      if (!(await inside())) return `${key} ${i + 1} left the event's window for "${await name()}"`;
+    }
+  }
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  if ((await name()) !== from) return `closing went to "${await name()}", not back to "${from}"`;
+  await page.getByRole("button", { name: "New event" }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press("Tab");
+    if (!(await inside())) return `Tab ${i + 1} left New event for "${await name()}"`;
+  }
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).or(page.getByRole("dialog").getByRole("button", { name: "Cancel" })).first().click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  return /New event/.test(await name()) ? "" : `closing New event went to "${await name()}"`;
+});
+
+// S20 (issues #738, #739): one truth for clipboard history, whichever switch
+// turned it off, and a new town shows without opening Settings again.
+await scenario("S20-switches-agree", "", async (page) => {
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("settings_set", { key: "features.off", value: JSON.stringify(["track.clipboard"]) }));
+  await section(page, "Settings");
+  const history = page.getByRole("group", { name: "Clipboard history" });
+  const picked = () => history.locator("[aria-pressed=true]").innerText();
+  await history.waitFor();
+  if ((await picked()) !== "Off") return `switched off under Features, but Privacy says ${await picked()}`;
+  await page.getByText("Waits until Clipboard history is on").waitFor();
+  await history.getByText("On", { exact: true }).click();
+  await page.waitForTimeout(200);
+  if ((await picked()) !== "On") return "On in Privacy didn't turn it on";
+  const saved = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("settings_all"));
+  if (/track\.clipboard/.test(saved["features.off"] ?? "")) return "On left the Features switch off";
+  if (await page.getByText("Waits until Clipboard history is on").count()) return "Clean copied links still says it waits";
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("weather_set_place", { place: { name: "Reykjavik", lat: 64.1, lon: -21.9 } }));
+  await page.locator("#set-weather").getByText("Reykjavik").first().waitFor({ timeout: 3000 });
+  return "";
+});
+
 // B01: the command bar. Something to pick before typing, and no wild guesses
 // once something really matches.
 await scenario("B01-command-bar", "w=notch", async (page) => {
