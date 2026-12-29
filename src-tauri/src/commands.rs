@@ -677,6 +677,25 @@ pub fn my_event_save(app: AppHandle, state: State<AppState>, event: mycal::MyEve
     Ok(id)
 }
 
+/// Saves every one of My events as an iCalendar file in Downloads; returns where.
+#[tauri::command]
+pub async fn my_events_export(state: State<'_, AppState>) -> R<String> {
+    let mine = {
+        let db = state.db.lock().map_err(|_| "database busy")?;
+        sql(mycal::all(&db))?
+    };
+    if mine.is_empty() {
+        return Err("You haven't added any events of your own yet.".into());
+    }
+    let dir = controls::downloads_dir().ok_or("Can't find your Downloads folder.")?;
+    blocking(move || {
+        let now = chrono::Local::now();
+        let ics = mycal::to_ics(&chrono::Local, &mine, now.timestamp());
+        controls::save_new(&dir, &format!("Aru events {}", now.format("%Y-%m-%d")), "ics", ics.as_bytes())
+    })
+    .await?
+}
+
 /// Save a new event to a Google account's main calendar (instead of only on
 /// this computer). Needs the calendar.events permission: accounts signed in
 /// before 0.2.11 get "Sign in again" first.

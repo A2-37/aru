@@ -388,6 +388,8 @@ export const api = {
   calendarStatus: () => call<CalStatus>("calendar_status"),
   myEventGet: (id: number) => call<MyEvent | null>("my_event_get", { id }),
   myEventSave: (event: MyEvent) => call<number>("my_event_save", { event }),
+  /** Every one of My events as an iCalendar file in Downloads; returns where. */
+  myEventsExport: () => call<string>("my_events_export"),
   myEventDelete: (id: number) => call<void>("my_event_delete", { id }),
   /** Save a new event to a Google account's main calendar. */
   gcalEventCreate: (account: string, event: Pick<MyEvent, "title" | "start" | "end" | "all_day" | "link" | "location" | "notes" | "repeat">) =>
