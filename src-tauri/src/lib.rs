@@ -1,6 +1,7 @@
 //! Aru: a hover notch (Numa-style) plus mail, calendar, money, AI usage and
 //! an Obsidian vault. All logic lives in Rust; the UI calls `commands`.
 
+pub mod agent_line;
 pub mod agents;
 pub mod agent_apps;
 pub mod claude_sessions;
@@ -86,6 +87,7 @@ pub struct AppState {
 }
 
 pub fn show_main(app: &tauri::AppHandle) {
+    notch::restore(app);
     show_main_at(app, None);
 }
 
@@ -228,7 +230,13 @@ const FILL: f64 = 0.94;
 /// on (a 13" laptop, or a screen that went away), so its title bar and
 /// buttons are never off the edge.
 fn fit_on_screen(w: &tauri::WebviewWindow) {
-    let monitor = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    let its = |w: &tauri::WebviewWindow| w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    #[cfg(target_os = "linux")]
+    let w2 = w.clone();
+    #[cfg(target_os = "linux")]
+    let monitor = screens::on_main(w.app_handle(), move |_| its(&w2)).flatten();
+    #[cfg(not(target_os = "linux"))]
+    let monitor = its(w);
     let (Some(m), Ok(pos), Ok(size)) = (monitor, w.outer_position(), w.outer_size()) else { return };
     let area = m.work_area();
     let (ax, ay, aw, ah) = (area.position.x, area.position.y, area.size.width as i32, area.size.height as i32);
@@ -302,15 +310,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main(app),
-            "notch" => {
-                if let Some(w) = app.get_webview_window(notch::LABEL) {
-                    if w.is_visible().unwrap_or(false) {
-                        let _ = w.hide();
-                    } else {
-                        let _ = notch::place(app);
-                    }
-                }
-            }
+            "notch" => notch::toggle_hidden(app),
             "quit" => app.exit(0),
             _ => {}
         });
@@ -596,6 +596,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::settings_all,
             commands::settings_set,
+            commands::notch_shortcut,
+            commands::waiting_alerts,
             commands::screens_info,
             commands::snippets_access,
             commands::autostart_set,
@@ -664,6 +666,7 @@ pub fn run() {
             commands::clip_clear,
             commands::media_now,
             commands::media_control,
+            commands::media_seek,
             lyrics::lyrics_now,
             commands::screentime_clear,
             commands::screentime_day,

@@ -5,7 +5,7 @@
 export const CLICK_OPEN_KEY = "notch.click_open";
 
 /** "1": the pill stays in sight over a full-screen app instead of tucking
- *  away. Windows and Linux: on a Mac it always stays. Rust reads the same key
+ *  away. Windows and Linux: a Mac never shows it there. Rust reads the same key
  *  (`notch::stays_over_fullscreen`) and says where it works
  *  (`notch::can_stay_over`). */
 export const OVER_FULLSCREEN_KEY = "notch.over_fullscreen";

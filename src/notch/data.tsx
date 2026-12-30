@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Account, type Agent, type CalEvent, type CalStatus, type NowPlaying, type Stats, type Timer, type Unread, type UsageSnapshot, type Weather } from "../lib/api";
 import { useEvent } from "../lib/hooks";
+import { afterSeek, seekTarget, trackKey, SEEK_SETTLES_MS } from "../lib/seek";
 import { livePosition } from "../lib/lyrics";
 import { keepFresh } from "../lib/retry";
 import { summarizeUnread, type MailSummary } from "../lib/mailsummary";
@@ -31,6 +32,7 @@ export type NotchData = {
   refreshUsage: () => void;
   refreshWeather: (force?: boolean) => void;
   /** Play, pause or skip. The buttons answer at once; rejects if the player refused. */
+  seekMedia: (seconds: number) => Promise<void>;
   controlMedia: (action: "prev" | "toggle" | "next") => Promise<void>;
   /** How often to read machine stats, in ms (see pace.ts). */
   setStatsPace: (ms: number) => void;
@@ -52,7 +54,15 @@ export function NotchDataProvider({ children }: { children: ReactNode }) {
   const [net, setNet] = useState<[number, number][]>([]);
   const [usage, setUsage] = useState<UsageSnapshot | null>(null);
   const [media, setMediaRaw] = useState<NowPlaying | null>(null);
-  const setMedia = (m: NowPlaying | null) => setMediaRaw(m && { ...m, at_ms: m.at_ms ?? Date.now() });
+  const seek = useRef<{ track: string; at: number } | null>(null);
+  const writes = useRef(Promise.resolve());
+  const setMedia = (m: NowPlaying | null) => {
+    const now = Date.now();
+    const report = m && { ...m, at_ms: m.at_ms ?? now };
+    if (!report || trackKey(report) !== seek.current?.track) seek.current = null;
+    const last = seek.current;
+    setMediaRaw((current) => last && current && report ? afterSeek(current, report, last.at, now) : report);
+  };
   // null until the first check answers: no answer is not "all read".
   const [unread, setUnreadRaw] = useState<Unread[] | null>(null);
   const [lastGood, setLastGood] = useState<Record<string, number>>({});
@@ -92,6 +102,32 @@ export function NotchDataProvider({ children }: { children: ReactNode }) {
   // report it, then read back what it really did (some ignore the request).
   const settle = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(settle.current), []);
+  const seekMedia = async (seconds: number) => {
+    if (!media) return;
+    const target = seekTarget(media, seconds);
+    if (target == null) return;
+    window.clearTimeout(settle.current);
+    const request = { track: trackKey(media), at: Date.now() };
+    seek.current = request;
+    setMediaRaw({ ...media, position_s: target, at_ms: request.at });
+    // Coalesce rapid arrow presses while a player is still handling the previous one.
+    const write = writes.current.then(async () => {
+      if (seek.current === request) await api.mediaSeek(request.track, target);
+    });
+    writes.current = write.catch(() => {});
+    // What the player last said, also when it was held back as a late reading.
+    const readBack = () => api.mediaNow().then(setMedia);
+    try {
+      await write;
+      if (seek.current === request) settle.current = window.setTimeout(() => void readBack().catch(() => {}), Math.max(0, request.at + SEEK_SETTLES_MS + 100 - Date.now()));
+    } catch (e) {
+      if (seek.current !== request) return;
+      seek.current = null;
+      // Not what was on screen: that can be an earlier jump that failed too.
+      await readBack().catch(() => setMediaRaw(media));
+      throw e;
+    }
+  };
   const controlMedia = async (action: "prev" | "toggle" | "next") => {
     const readBack = () => void api.mediaNow().then(setMedia).catch(() => {});
     window.clearTimeout(settle.current);
@@ -202,7 +238,7 @@ export function NotchDataProvider({ children }: { children: ReactNode }) {
   const latestMail = useLatestMail(accounts, mail, unread ?? []);
 
   return (
-    <Ctx.Provider value={{ stats, net, usage, media, unread: unread ?? [], mail, latestMail, events, calStatus, weather, timers, accounts, agents, refreshUsage, refreshWeather, controlMedia, setStatsPace }}>
+    <Ctx.Provider value={{ stats, net, usage, media, unread: unread ?? [], mail, latestMail, events, calStatus, weather, timers, accounts, agents, refreshUsage, refreshWeather, seekMedia, controlMedia, setStatsPace }}>
       {children}
     </Ctx.Provider>
   );

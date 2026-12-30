@@ -351,6 +351,34 @@ await scenario("ticket-next-day", "w=notch", async (page) => {
   return (await page.getByText("Saved in Pictures").count()) ? "yesterday's save is shown on today's ticket" : "";
 });
 
+// The song bar: click, drag (letting go below it), and skip. Each lands once.
+await scenario("song-bar", "w=notch", async (page) => {
+  await openBoard(page, "Now playing");
+  await page.evaluate(() => {
+    const t = window.__TAURI_INTERNALS__, invoke = t.invoke.bind(t);
+    window.__jumps = [];
+    t.invoke = (c, a, o) => (c === "media_seek" && window.__jumps.push(Math.round(a.seconds)), invoke(c, a, o));
+  });
+  const jumps = () => page.evaluate(() => window.__jumps.splice(0));
+  const near = (got, want) => got.length === 1 && Math.abs(got[0] - want) <= 4;
+  const b = await page.getByLabel("Track position").boundingBox();
+  const at = (part) => [b.x + b.width * part, b.y + b.height / 2];
+  await page.mouse.click(...at(0.75));
+  let got = await jumps();
+  if (!near(got, 160)) return `a click at three quarters jumped to ${got}`;
+  await page.mouse.move(...at(0.75));
+  await page.mouse.down();
+  await page.mouse.move(...at(0.5), { steps: 5 });
+  await page.mouse.move(b.x + b.width / 4, b.y + 70, { steps: 5 });
+  if ((await jumps()).length) return "it jumped before the mouse was let go";
+  await page.mouse.up();
+  got = await jumps();
+  if (!near(got, 53)) return `dragging to a quarter jumped to ${got}`;
+  await page.getByLabel("Forward 10 seconds").click();
+  got = await jumps();
+  return near(got, 64) ? "" : `skipping ahead jumped to ${got}`;
+});
+
 await scenario("note-keep-pin", "w=notch", async (page) => {
   await openBoard(page, "Notes");
   const note = page.locator(".note", { hasText: "Launch Friday" });
@@ -1665,7 +1693,7 @@ await scenario("N01-news-opt-in", "w=notch&fresh", async (page) => {
 });
 
 // "Stay on top of full screen": the pill tucks away until it's switched on on
-// Home. A Mac shows it over full screen anyway, so doesn't offer it.
+// Home. A Mac never shows it over another app's full screen, so doesn't offer it.
 for (const os of ["windows", "linux"]) await check(`over-fullscreen-${os}`, async (page) => {
   const away = () => page.locator(".hang.away").count();
   const full = async (on) => {
@@ -1990,6 +2018,29 @@ await scenario("S01-settings-sections", "", async (page) => {
   await page.locator(".settings-body").evaluate((e) => e.scrollTo({ top: 1, behavior: "instant" }));
   await page.waitForTimeout(200);
   return (await nav.locator("[aria-current]").innerText()) === "Email accounts" ? "" : "the list doesn't follow the scroll";
+});
+
+// The shortcut that hides the notch: off at first, a taken one is refused and
+// changes nothing, and what arrived meanwhile waits in the main window.
+await scenario("hide-shortcut", "", async (page) => {
+  await section(page, "Settings");
+  const keys = page.getByRole("group", { name: "Show or hide the notch" });
+  const picked = () => page.evaluate(() => window.__TAURI_INTERNALS__.invoke("settings_all").then((s) => s["notch.hide_key"] ?? "off"));
+  if ((await picked()) !== "off") return "it should start off";
+  await page.evaluate(() => { window.__aruTakenKey = "ctrl+alt+n"; });
+  await keys.locator("button").nth(1).click();
+  await page.getByRole("alert").getByText("already taken").waitFor({ timeout: 2000 });
+  if ((await picked()) !== "off") return "a taken shortcut was saved";
+  await keys.locator("button").nth(2).click();
+  await page.waitForTimeout(200);
+  if ((await picked()) !== "ctrl+shift+h") return "a free shortcut wasn't saved";
+  if (await page.getByText("already taken").count()) return "still says taken";
+  await page.evaluate(() => { window.__aruWaiting = [{ kind: "agent-ask", title: "Claude asks", body: "Bash: ls" }]; window.__aruEmit("alerts:waiting", null); });
+  await page.getByRole("button", { name: "Alerts (1)" }).click();
+  await page.getByText("Bash: ls").waitFor({ timeout: 2000 });
+  await page.getByRole("button", { name: "Clear alerts" }).click();
+  await page.waitForTimeout(200);
+  return (await page.getByRole("button", { name: /^Alerts \(/ }).count()) ? "the alerts stay after clearing" : "";
 });
 
 // Enter in the search only jumps: it must not press what it lands on.

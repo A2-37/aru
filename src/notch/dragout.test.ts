@@ -31,6 +31,23 @@ describe("dragging a file out of the Shelf", () => {
     expect(draggingOut()).toBe(false);
   });
 
+  it("carries a second file straight after the first", async () => {
+    pressFile(press, "/a/b.txt", vi.fn(), vi.fn());
+    move(120);
+    await vi.advanceTimersByTimeAsync(400);
+    let end = () => {};
+    fileDragOut.mockReturnValue(new Promise<void>((done) => (end = done)));
+    pressFile(press, "/a/c.txt", vi.fn(), vi.fn());
+    move(120);
+    expect(fileDragOut).toHaveBeenLastCalledWith("/a/c.txt");
+    // The first one's wait doesn't end the second's.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(draggingOut()).toBe(true);
+    end();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(draggingOut()).toBe(false);
+  });
+
   it("stays a click when the button is let go, seen or not", () => {
     pressFile(press, "/a/b.txt", vi.fn(), vi.fn());
     window.dispatchEvent(new MouseEvent("pointerup"));

@@ -1,9 +1,9 @@
 //! Live coding agents in the notch.
 //!
-//! - Claude Code reports each session through its hooks: a tiny `curl` posts
-//!   the hook's JSON to Aru on `127.0.0.1:PORT`. If Aru isn't running the post
-//!   fails quietly (`; exit 0`), so Claude Code never notices. Installed only
-//!   when the user clicks "Connect Claude Code".
+//! - Claude Code reports each session through its hooks: `aru --aru-hook` hands
+//!   the hook's JSON to Aru on `127.0.0.1:PORT`. If Aru isn't running it ends
+//!   quietly, so Claude Code never notices. Installed only when the user
+//!   clicks "Connect Claude Code".
 //! - With "Approve from the notch" on, a `PermissionRequest` hook waits for an
 //!   Allow or Deny click in the notch. No click in time = an empty answer, and
 //!   Claude Code asks in the terminal as usual.
@@ -29,8 +29,8 @@
 //! - T3 Code and ZCode are read from their own databases (`agent_apps`). The
 //!   notch shows them but can't answer their requests.
 //!
-//! Everything stays in memory on this PC. Requests need a random token that
-//! only Claude Code's settings file and Aru's data folder know.
+//! Everything stays in memory on this PC. A hook and Aru each prove that they
+//! know a secret in Aru's data folder before anything is said (`agent_line`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -46,6 +46,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::agent_line;
 use crate::always::{self, Always};
 use crate::notch::alert;
 use crate::judge::{self, Mode, Policy};
@@ -1322,7 +1323,8 @@ fn permission(app: &AppHandle, who: Who, ev: &Value, entry: &str, from: Option<H
                 if gone(stream) {
                     break End::Gone;
                 }
-                if Instant::now() >= deadline {
+                // Nobody can answer on a notch that was hidden on purpose.
+                if Instant::now() >= deadline || crate::notch::hidden() {
                     break End::TimedOut;
                 }
             }
@@ -1548,14 +1550,20 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
-fn handle(app: &AppHandle, mut stream: TcpStream, token: &str, unproved: Unproved) {
+fn handle(app: &AppHandle, mut stream: TcpStream, secrets: &Secrets, unproved: Unproved) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let Some((path, headers, body)) = read_request(&mut stream) else { return };
+    let Some(first) = read_request(&mut stream) else { return };
+    let greeted = first.0 == agent_line::HELLO;
+    let request = if greeted { agent_line::welcome(&mut stream, &secrets.token, &first.1) } else { Some(first) };
+    let Some((path, headers, body)) = request else {
+        respond(&mut stream, "403 Forbidden", "");
+        return;
+    };
     let Some(who) = Who::ALL.into_iter().find(|w| path.strip_prefix('/') == Some(w.id())) else {
         respond(&mut stream, "404 Not Found", "");
         return;
     };
-    if headers.get("x-aru-token").map(String::as_str) != Some(token) {
+    if !greeted && !secrets.old_plugin(who, &headers) {
         respond(&mut stream, "403 Forbidden", "");
         return;
     }
@@ -1639,19 +1647,46 @@ fn handle(app: &AppHandle, mut stream: TcpStream, token: &str, unproved: Unprove
     }
 }
 
-pub fn token_file(data_dir: &Path) -> PathBuf {
-    data_dir.join("agents.token")
+/// What proves who is on the other end of a line.
+#[derive(Clone)]
+struct Secrets {
+    token: String,
+    /// Aru up to 0.3.46 had this one, and its plugin sends it along. OpenCode
+    /// and Kilo keep the plugin they started with until they're restarted, so
+    /// theirs still counts. Never made anew, and never used for a proof.
+    old: Option<String>,
 }
 
-/// The shared secret for hook requests, made once.
+impl Secrets {
+    fn read(data_dir: &Path) -> Self {
+        let old = data_dir.join("agents.token");
+        Self { token: token(data_dir), old: read_token(&old) }
+    }
+
+    /// A plugin of an older Aru. The other agents run this Aru for each hook.
+    fn old_plugin(&self, who: Who, headers: &HashMap<String, String>) -> bool {
+        who.plugged() && self.old.is_some() && headers.get("x-aru-token") == self.old.as_ref()
+    }
+}
+
+pub fn token_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("agents.key")
+}
+
+fn read_token(path: &Path) -> Option<String> {
+    let t = fs::read_to_string(path).ok()?;
+    let t = t.trim();
+    (t.len() >= 32 && t.chars().all(|c| c.is_ascii_alphanumeric())).then(|| {
+        only_mine(path);
+        t.to_string()
+    })
+}
+
+/// The secret a hook and Aru share, made once. It never leaves this file.
 pub fn token(data_dir: &Path) -> String {
     let path = token_file(data_dir);
-    if let Ok(t) = fs::read_to_string(&path) {
-        let t = t.trim();
-        if t.len() >= 32 && t.chars().all(|c| c.is_ascii_alphanumeric()) {
-            only_mine(&path);
-            return t.to_string();
-        }
+    if let Some(t) = read_token(&path) {
+        return t;
     }
     use rand::Rng;
     let t: String = rand::thread_rng().sample_iter(&rand::distributions::Alphanumeric).take(40).map(char::from).collect();
@@ -1753,7 +1788,7 @@ pub fn start(app: &AppHandle) {
             .expect("spawn agents poll");
     }
     lock(&hub().judge).policy.assist = approve_on(app) && setting(app, JUDGE_ASSIST).as_deref() == Some("1");
-    let token = token(&app.state::<AppState>().data_dir);
+    let secrets = Secrets::read(&app.state::<AppState>().data_dir);
     let app = app.clone();
     std::thread::Builder::new()
         .name("aru-agents-http".into())
@@ -1762,10 +1797,10 @@ pub fn start(app: &AppHandle) {
             for stream in listener.incoming().flatten() {
                 let Some(unproved) = Unproved::enter() else { continue };
                 let app = app.clone();
-                let token = token.clone();
+                let secrets = secrets.clone();
                 // Own thread: a permission request can wait for minutes.
                 let _ = std::thread::Builder::new().name("aru-agents-req".into()).spawn(move || {
-                    crate::life::guarded(|| handle(&app, stream, &token, unproved));
+                    crate::life::guarded(|| handle(&app, stream, &secrets, unproved));
                 });
             }
         })
@@ -1823,6 +1858,7 @@ fn forward_hook(path: &str) {
     let Ok(token) = fs::read_to_string(token_file(&dir)) else { return };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], PORT));
     let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else { return };
+    let Some(proof) = agent_line::greet(&s, token.trim()) else { return };
     let _ = s.set_read_timeout(Some(Duration::from_secs(320)));
     // Which Claude host ran this hook, so Aru only offers Allow where the
     // answer is actually read.
@@ -1833,8 +1869,7 @@ fn forward_hook(path: &str) {
         .take(40)
         .collect();
     let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Aru-Token: {}\r\nX-Aru-Entry: {}\r\nX-Aru-Pid: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        token.trim(),
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Aru-Proof: {proof}\r\nX-Aru-Entry: {}\r\nX-Aru-Pid: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         entry,
         std::process::id(),
         input.len()
@@ -1855,16 +1890,21 @@ fn forward_hook(path: &str) {
 /// Aru's reply to the hook: the body of a 200, read to its Content-Length
 /// (not to the end: Aru keeps the line open for the hook's "ack").
 pub fn read_response(stream: &mut impl Read) -> Option<String> {
+    read_reply(stream).map(|(_, body)| body)
+}
+
+/// The same with its headers.
+pub fn read_reply(stream: &mut impl Read) -> Option<(HashMap<String, String>, String)> {
     let mut r = BufReader::new(stream);
     let mut status = String::new();
-    r.read_line(&mut status).ok()?;
+    r.by_ref().take(LINE_MAX).read_line(&mut status).ok()?;
     if !status.starts_with("HTTP/1.1 200") {
         return None;
     }
-    let mut len = 0usize;
+    let mut headers = HashMap::new();
     loop {
         let mut h = String::new();
-        if r.read_line(&mut h).ok()? == 0 {
+        if r.by_ref().take(LINE_MAX).read_line(&mut h).ok()? == 0 || !h.ends_with('\n') || headers.len() > 64 {
             return None;
         }
         let h = h.trim_end();
@@ -1872,17 +1912,16 @@ pub fn read_response(stream: &mut impl Read) -> Option<String> {
             break;
         }
         if let Some((k, v)) = h.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                len = v.trim().parse().ok()?;
-            }
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
+    let len: usize = headers.get("content-length").map_or(Some(0), |v| v.parse().ok())?;
     if len > 2 * 1024 * 1024 {
         return None;
     }
     let mut body = vec![0; len];
     r.read_exact(&mut body).ok()?;
-    String::from_utf8(body).ok()
+    Some((headers, String::from_utf8(body).ok()?))
 }
 
 /// Events the notch listens to. All run in the background except the
@@ -2383,6 +2422,24 @@ mod tests {
         fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(token(&dir), t);
         assert_eq!(mode(), 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_of_an_older_aru_still_counts() {
+        let dir = std::env::temp_dir().join(format!("aru-old-token-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let old = "o".repeat(40);
+        let sent = HashMap::from([("x-aru-token".to_string(), old.clone())]);
+        // Nobody who never had it gets it, and saying nothing isn't enough.
+        let new = Secrets::read(&dir);
+        assert!(!dir.join("agents.token").exists());
+        assert!(!new.old_plugin(Who::OpenCode, &sent) && !new.old_plugin(Who::OpenCode, &HashMap::new()));
+        fs::write(dir.join("agents.token"), &old).unwrap();
+        let both = Secrets::read(&dir);
+        assert!(both.token == new.token && both.token != old);
+        assert!(both.old_plugin(Who::OpenCode, &sent) && both.old_plugin(Who::Kilo, &sent));
+        assert!(!both.old_plugin(Who::Claude, &sent) && !both.old_plugin(Who::Kilo, &HashMap::new()));
         fs::remove_dir_all(&dir).unwrap();
     }
 

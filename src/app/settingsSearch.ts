@@ -13,8 +13,8 @@ export function settingsOnPage(page: HTMLElement): Setting[] {
     for (const row of group.querySelectorAll<HTMLElement>(".srow, summary")) {
       if (row.closest("[hidden], [inert], [aria-hidden=true]") || !row.getClientRects().length) continue;
       const name = row.querySelector(".srow-l")?.textContent?.trim();
-      // Choices named only by their words ("Next meeting", "Crab") find their row.
-      const choices = [...row.querySelectorAll(".chip:not([aria-label])")].map((c) => c.textContent);
+      // Choices named only by their words ("Next meeting", "Centre") find their row.
+      const choices = [...row.querySelectorAll(".chip:not([aria-label]), .seg button")].map((c) => c.textContent);
       const hint = [row.querySelector(".srow-h")?.textContent, ...choices].filter(Boolean).join(" ");
       if (name) settings.push({ name, hint, section, target: row });
       // Feature chips have individual names. Account actions have no row label.

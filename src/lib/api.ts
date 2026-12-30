@@ -147,6 +147,7 @@ export type ClaudeStats = {
 
 export type Clip = { id: number; text: string; at: number /* secs */; pinned: boolean };
 export type NowPlaying = {
+  can_seek?: boolean;
   title: string;
   artist: string;
   album: string;
@@ -341,11 +342,15 @@ export type ScreensInfo = {
   can_hide: boolean;
   /** "Stay on top of full screen" does something here. */
   can_stay_over: boolean;
+  can_hide_key: boolean;
+  hide_key_active: boolean;
 };
 
 export const api = {
   settingsAll: () => call<Record<string, string>>("settings_all"),
   settingsSet: (key: string, value: string) => call<void>("settings_set", { key, value }),
+  waitingAlerts: (clear = false) => call<Alert[]>("waiting_alerts", { clear }),
+  notchShortcut: (value: string) => call<void>("notch_shortcut", { value }),
   screensInfo: () => call<ScreensInfo>("screens_info"),
   /** Whether snippets may hear and press keys (a Mac asks). `ask` brings up its question. */
   snippetsAccess: (ask: boolean) => call<boolean>("snippets_access", { ask }),
@@ -436,6 +441,7 @@ export const api = {
   mediaNow: () => call<NowPlaying | null>("media_now"),
   /** Lyrics for what's playing; fails while they're off (`lyrics.on`). */
   lyrics: () => call<import("./lyrics").Lyrics | null>("lyrics_now"),
+  mediaSeek: (track: string, seconds: number) => call<void>("media_seek", { track, seconds }),
   mediaControl: (action: "toggle" | "next" | "prev") => call<void>("media_control", { action }),
 
   screentimeDay: (day: string) => call<AppTime[]>("screentime_day", { day }),

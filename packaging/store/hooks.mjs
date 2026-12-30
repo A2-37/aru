@@ -5,13 +5,20 @@
 //   node packaging/store/hooks.mjs gone     Aru is removed: they have to do
 //                                           nothing, quietly
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { hello, tokenFile } from "../../scripts/agents-smoke/aru.mjs";
 
 const gone = process.argv[2] === "gone";
 const read = (...path) => JSON.parse(readFileSync(join(homedir(), ...path), "utf8"));
+// Windows keeps what a Store app writes there in the app's own folder.
+const secret = () => {
+  const packages = join(process.env.LOCALAPPDATA, "Packages");
+  const own = readdirSync(packages).filter((d) => /aru/i.test(d)).map((d) => join(packages, d, "LocalCache", "Roaming", "dev.aru.app", "agents.key"));
+  return readFileSync(own.find((f) => existsSync(f)) ?? tokenFile(), "utf8").trim();
+};
 const event = JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "store-check", cwd: "C:\\" });
 const answer = '{"stand-in":"allow"}';
 
@@ -27,10 +34,16 @@ const codexRuns = [["cmd.exe", codex], ["powershell.exe", codex], ["powershell.e
 
 function run(name, start) {
   return new Promise((done) => {
-    let heard = "";
+    let heard = "", want;
     const server = net.createServer((s) => {
       s.on("data", (d) => {
         heard += d;
+        const word = want ? null : /^GET \/hello [^]*^X-Aru-Nonce: (\w+)\r\n\r\n/m.exec(heard);
+        if (word) {
+          const hi = hello(secret(), s.remotePort, word[1]);
+          want = hi.want;
+          s.write(`HTTP/1.1 200 OK\r\n${Object.entries(hi.headers).map(([k, v]) => `${k}: ${v}\r\n`).join("")}\r\n`);
+        }
         if (heard.includes("store-check")) s.end(`HTTP/1.1 200 OK\r\nContent-Length: ${answer.length}\r\n\r\n${answer}`);
       });
       s.on("error", () => {});
@@ -48,7 +61,7 @@ function run(name, start) {
       child.on("close", (code) => {
         clearTimeout(late);
         server.close();
-        const token = /^X-Aru-Token: \S{8,}/m.test(heard);
+        const token = !!want && heard.includes(`X-Aru-Proof: ${want}`);
         console.log(`${name}: exit ${code}, ${Date.now() - began} ms, token ${token}, out ${JSON.stringify(out.slice(0, 80))}, err ${JSON.stringify(err.slice(0, 200))}`);
         done({ code, out, err, token });
       });

@@ -31,8 +31,11 @@ on:
         type: string
         default: macos-15-intel
 
+# The jobs that build and try Aru can only read. "sign" is the only one with the
+# updater key, and it builds and starts nothing. "publish" is the only one that
+# can write to the repository.
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 concurrency:
@@ -82,45 +85,6 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
           CARGO_PROFILE_RELEASE_STRIP: none
 
-      # GitHub's machines come with the Visual C++ runtime and many PCs don't,
-      # so take it away and start Aru. 0.3.28 needed it, and must fail here:
-      # that shows the test works.
-      - name: Aru starts on a PC without the Visual C++ runtime
-        shell: pwsh
-        run: |
-          Invoke-WebRequest https://github.com/aryamthecodebreaker/aru/releases/download/v0.3.28/Aru_0.3.28_x64-setup.exe -OutFile "$env:RUNNER_TEMP\old.exe"
-          Start-Process "$env:RUNNER_TEMP\old.exe" /S -Wait
-          $away = foreach ($n in 'vcruntime140', 'vcruntime140_1', 'msvcp140') {
-            $dll = "$env:windir\System32\$n.dll"
-            if (Test-Path $dll) {
-              takeown /f $dll | Out-Null
-              icacls $dll /grant "${env:USERNAME}:F" | Out-Null
-              Rename-Item $dll "$n.dll.away" -ErrorAction Stop
-              $dll
-            }
-          }
-          # Other programs' copies are on PATH; a clean PC has only Windows' own.
-          $path = $env:Path
-          $env:Path = "$env:windir\System32;$env:windir"
-          # Without this, Windows shows a "DLL was not found" window and the
-          # program counts as running until someone closes it.
-          Add-Type -Namespace Win -Name Err -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);'
-          $null = [Win.Err]::SetErrorMode(1)
-          function Start-Aru($exe) {
-            $p = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = $exe; UseShellExecute = $false })
-            if ($p.WaitForExit(20000)) { return '0x{0:X8}' -f $p.ExitCode }
-            'running'
-          }
-          $old = Start-Aru "$env:LOCALAPPDATA\Aru\aru.exe"
-          $new = Start-Aru "$PWD\src-tauri\target\release\aru.exe"
-          "0.3.28: $old, this build: $new"
-          Get-Content "$env:APPDATA\dev.aru.app\aru.log" -ErrorAction SilentlyContinue
-          Get-Process aru -ErrorAction SilentlyContinue | Stop-Process -Force
-          $env:Path = $path
-          $away | ForEach-Object { Rename-Item "$_.away" (Split-Path $_ -Leaf) }
-          if ($old -ne '0xC0000135') { throw "0.3.28 should stop with 0xC0000135 (DLL not found); this test isn't testing anything" }
-          if ($new -ne 'running') { throw "Aru didn't stay open: $new" }
-
       - name: Keep aru.pdb
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -128,6 +92,16 @@ jobs:
           path: src-tauri/target/release/aru.pdb
           retention-days: 90
           if-no-files-found: warn
+
+      # For "starts-anywhere" below.
+      - name: Hand over aru.exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # Not "aru-*": publish downloads those.
+          name: built-aru-exe
+          path: src-tauri/target/release/aru.exe
+          retention-days: 1
+          if-no-files-found: error
 
       # ---------------------------------------------- sign aru.exe (SignPath)
       - name: Upload unsigned aru.exe
@@ -203,29 +177,11 @@ jobs:
         shell: pwsh
         run: Copy-Item "signed-setup/${{ steps.setup.outputs.name }}" "${{ steps.setup.outputs.path }}" -Force
 
-      # ------------------------------------------------- auto-update files
-      # Installed copies of Aru read latest.json from the newest release and
-      # update themselves. The installer is signed with the updater key
-      # (secret TAURI_SIGNING_PRIVATE_KEY) after any code signing above, so
-      # the signature matches the exact file users download. The publish job
-      # below writes latest.json from every platform's signature.
-      - name: Sign the update
-        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "TAURI_SIGNING_PRIVATE_KEY is not set: existing installs would not get this update." }
-          npx tauri signer sign "${{ steps.setup.outputs.path }}"
-          if ($LASTEXITCODE -ne 0) { throw "signing the update failed" }
-
       - name: Keep the Windows files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: aru-windows
-          path: |
-            src-tauri/target/release/bundle/nsis/*_x64-setup.exe
-            src-tauri/target/release/bundle/nsis/*_x64-setup.exe.sig
+          path: src-tauri/target/release/bundle/nsis/*_x64-setup.exe
           if-no-files-found: error
 
       # ------------------------------------------------ Microsoft Store MSIX
@@ -285,19 +241,14 @@ jobs:
           done
           exit 1
 
-      - name: Sign the update
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Pack the update
         run: |
           set -euo pipefail
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then echo "TAURI_SIGNING_PRIVATE_KEY is not set: existing installs would not get this update." >&2; exit 1; fi
           b=src-tauri/target/universal-apple-darwin/release/bundle
           mkdir -p out
           cp "$(ls $b/dmg/*.dmg | head -1)" out/
           # The updater downloads this archive and swaps Aru.app for the one inside.
           COPYFILE_DISABLE=1 tar -czf out/Aru_universal.app.tar.gz -C "$b/macos" Aru.app
-          npx tauri signer sign out/Aru_universal.app.tar.gz
           ls -l out
 
       - name: Keep the Mac files
@@ -347,18 +298,13 @@ jobs:
 
       # The AppImage replaces itself when it updates; a .deb update is
       # installed with dpkg after the user okays it (pkexec).
-      - name: Sign the updates
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Collect the packages
         run: |
           set -euo pipefail
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then echo "TAURI_SIGNING_PRIVATE_KEY is not set: existing installs would not get this update." >&2; exit 1; fi
           b=src-tauri/target/release/bundle
           mkdir -p out
           cp "$(ls $b/appimage/*.AppImage | head -1)" out/
           cp "$(ls $b/deb/*.deb | head -1)" out/
-          for f in out/*.AppImage out/*.deb; do npx tauri signer sign "$f"; done
           ls -l out
 
       - name: Keep the Linux files
@@ -368,6 +314,112 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # On its own machine, which has no secrets and makes nothing that is published.
+  starts-anywhere:
+    name: Starts without the Visual C++ runtime
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: built-aru-exe
+          path: built
+
+      # GitHub's machines come with the Visual C++ runtime and many PCs don't,
+      # so take it away and start Aru. 0.3.28 needed it, and must fail here:
+      # that shows the test works.
+      - name: Aru starts on a PC without the Visual C++ runtime
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/aryamthecodebreaker/aru/releases/download/v0.3.28/Aru_0.3.28_x64-setup.exe -OutFile "$env:RUNNER_TEMP\old.exe"
+          if ((Get-FileHash "$env:RUNNER_TEMP\old.exe" -Algorithm SHA256).Hash -ne 'E488E693FBB4B6C5513487087E2831446D4AFE9EC1FF82E5AD1C0829A9DCF417') { throw "This isn't the 0.3.28 installer that was published" }
+          Start-Process "$env:RUNNER_TEMP\old.exe" /S -Wait
+          $away = foreach ($n in 'vcruntime140', 'vcruntime140_1', 'msvcp140') {
+            $dll = "$env:windir\System32\$n.dll"
+            if (Test-Path $dll) {
+              takeown /f $dll | Out-Null
+              icacls $dll /grant "${env:USERNAME}:F" | Out-Null
+              Rename-Item $dll "$n.dll.away" -ErrorAction Stop
+              $dll
+            }
+          }
+          # Other programs' copies are on PATH; a clean PC has only Windows' own.
+          $path = $env:Path
+          $env:Path = "$env:windir\System32;$env:windir"
+          # Without this, Windows shows a "DLL was not found" window and the
+          # program counts as running until someone closes it.
+          Add-Type -Namespace Win -Name Err -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);'
+          $null = [Win.Err]::SetErrorMode(1)
+          function Start-Aru($exe) {
+            $p = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = $exe; UseShellExecute = $false })
+            if ($p.WaitForExit(20000)) { return '0x{0:X8}' -f $p.ExitCode }
+            'running'
+          }
+          $old = Start-Aru "$env:LOCALAPPDATA\Aru\aru.exe"
+          $new = Start-Aru "$PWD\built\aru.exe"
+          "0.3.28: $old, this build: $new"
+          Get-Content "$env:APPDATA\dev.aru.app\aru.log" -ErrorAction SilentlyContinue
+          Get-Process aru -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:Path = $path
+          $away | ForEach-Object { Rename-Item "$_.away" (Split-Path $_ -Leaf) }
+          if ($old -ne '0xC0000135') { throw "0.3.28 should stop with 0xC0000135 (DLL not found); this test isn't testing anything" }
+          if ($new -ne 'running') { throw "Aru didn't stay open: $new" }
+
+  # --------------------------------------------------------- update files
+  # Installed copies of Aru read latest.json from the newest release and update
+  # themselves, but only to files signed with the updater key. That happens
+  # after any code signing, so the signature matches the exact file people get.
+  # Nothing Aru was built with runs here: only Tauri's own signer, without any
+  # package's install script.
+  sign:
+    name: Sign the updates
+    needs: [windows, macos, linux, starts-anywhere]
+    if: always() && needs.windows.result == 'success' && needs.starts-anywhere.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+
+      - name: Install Tauri's signer
+        run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: aru-*
+          path: files
+          merge-multiple: true
+
+      - name: Sign the updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then echo "TAURI_SIGNING_PRIVATE_KEY is not set: existing installs would not get this update." >&2; exit 1; fi
+          mkdir signatures
+          shopt -s nullglob
+          for f in files/*_x64-setup.exe files/Aru_universal.app.tar.gz files/*.AppImage files/*.deb; do
+            [ -f "$f" ] || continue
+            npx --no-install tauri signer sign "$f"
+            mv "$f.sig" signatures/
+          done
+          ls -l signatures
+
+      - name: Keep the signatures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: aru-signatures
+          path: signatures/*.sig
+          if-no-files-found: error
+
   # ------------------------------------------------------- GitHub Release
   # One release per version holding every platform's files, plus the
   # latest.json that installed copies of Aru check for updates. A Mac or
@@ -375,10 +427,13 @@ jobs:
   # then just keep their current version until the next one).
   publish:
     name: Publish the release
-    needs: [windows, macos, linux]
-    if: always() && needs.windows.result == 'success'
+    needs: [sign]
+    if: always() && needs.sign.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

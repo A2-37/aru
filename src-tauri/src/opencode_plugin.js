@@ -2,13 +2,18 @@
 // removed when you turn that off. It tells Aru, on this computer only, when
 // ARU_NAME asks for permission or has a question, and passes on Allow or Deny.
 // When Aru isn't running it does nothing. https://github.com/aryamthecodebreaker/aru
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { connect } from "node:net"
 
 const TOKEN_FILE = "ARU_TOKEN_FILE"
 const PORT = "ARU_PORT"
 
-/** Send Aru an event. `answer` gets its reply, and says whether OpenCode took it. */
+/**
+ * Send Aru an event. `answer` gets its reply, and says whether OpenCode took it.
+ * Nothing about the event is sent until Aru has proved that it's this user's
+ * (agent_line.rs says how).
+ */
 function tell(event, headers, answer) {
   let token
   try {
@@ -17,16 +22,38 @@ function tell(event, headers, answer) {
     return () => {}
   }
   const body = Buffer.from(JSON.stringify(event))
-  const head = ["POST /ARU_APP HTTP/1.1", "Host: 127.0.0.1", "Content-Type: application/json", `X-Aru-Token: ${token}`, ...headers, `Content-Length: ${body.length}`, "Connection: close"]
-  const line = connect(PORT, "127.0.0.1", () => line.write(Buffer.concat([Buffer.from(head.join("\r\n") + "\r\n\r\n"), body])))
+  const mine = randomBytes(16).toString("hex")
+  let port
+  const proof = (side, theirs) => createHmac("sha256", token).update(`${side} ${port} ${mine} ${theirs}`).digest("hex")
+  const line = connect(PORT, "127.0.0.1", () => {
+    port = line.localPort
+    line.write(`GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Aru-Nonce: ${mine}\r\n\r\n`)
+  })
+  // Long, because a busy computer can keep OpenCode from reading the answer.
+  const late = setTimeout(() => line.destroy(), 15000)
+  late.unref?.()
   let got = ""
+  let known = false
   let read = false
   line.on("error", () => {})
+  line.on("close", () => clearTimeout(late))
   line.on("data", async (chunk) => {
     got += chunk
     const end = got.indexOf("\r\n\r\n")
     if (read || end < 0) return
-    const size = Number(/content-length: *(\d+)/i.exec(got.slice(0, end))?.[1] ?? 0)
+    const top = got.slice(0, end)
+    if (!known) {
+      const theirs = /^x-aru-nonce: *([a-z0-9]{16,128})\r?$/im.exec(top)?.[1]
+      const given = Buffer.from(/^x-aru-proof: *([a-f0-9]{64})\r?$/im.exec(top)?.[1] ?? "")
+      if (!theirs || given.length !== 64 || !timingSafeEqual(given, Buffer.from(proof("aru", theirs)))) return line.destroy()
+      clearTimeout(late)
+      known = true
+      got = ""
+      const head = ["POST /ARU_APP HTTP/1.1", "Host: 127.0.0.1", "Content-Type: application/json", `X-Aru-Proof: ${proof("hook", theirs)}`, ...headers, `Content-Length: ${body.length}`, "Connection: close"]
+      line.write(Buffer.concat([Buffer.from(head.join("\r\n") + "\r\n\r\n"), body]))
+      return
+    }
+    const size = Number(/content-length: *(\d+)/i.exec(top)?.[1] ?? 0)
     const text = got.slice(end + 4)
     if (text.length < size) return
     read = true

@@ -131,8 +131,28 @@ pub fn list(w: &WebviewWindow) -> Vec<Screen> {
     out
 }
 
+/// Ask GTK about the screens on the main thread, the only one it allows. Two
+/// threads asking at once crashed about one start in 75, as the notch appeared.
+#[cfg(target_os = "linux")]
+pub fn on_main<T: Send + 'static>(app: &tauri::AppHandle, ask: impl FnOnce(&tauri::AppHandle) -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let a = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(ask(&a));
+    })
+    .ok()?;
+    rx.recv().ok()
+}
+
 #[cfg(target_os = "linux")]
 pub fn list(w: &WebviewWindow) -> Vec<Screen> {
+    use tauri::Manager;
+    let w2 = w.clone();
+    on_main(w.app_handle(), move |_| read(&w2)).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn read(w: &WebviewWindow) -> Vec<Screen> {
     let area = |m: &tauri::Monitor| -> Area {
         let (p, s) = (m.position(), m.size());
         // Below GNOME's top bar, which covers every window.
