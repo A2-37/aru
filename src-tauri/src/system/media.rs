@@ -16,6 +16,10 @@ pub struct NowPlaying {
     pub art: Option<String>,
     pub position_s: Option<f64>,
     pub duration_s: Option<f64>,
+    pub can_seek: bool,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub track_id: Option<String>,
     /// Playback speed, when it's known and isn't normal.
     pub rate: Option<f64>,
     /// When `position_s` was true (unix ms), so a page opened later can still
@@ -30,6 +34,16 @@ pub struct NowPlaying {
 impl NowPlaying {
     pub fn track_key(&self) -> String {
         format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", self.app, self.title, self.artist, self.album)
+    }
+
+    fn seek_target(&self, track: &str, seconds: f64) -> Result<f64, String> {
+        if self.track_key() != track {
+            return Err("The song changed.".into());
+        }
+        match self.duration_s {
+            Some(end) if self.can_seek && self.position_s.is_some() && end.is_finite() && end > 0.0 && seconds.is_finite() => Ok(seconds.clamp(0.0, end)),
+            _ => Err("This player can’t jump in this track.".into()),
+        }
     }
 
     /// The same track, where one of the two readings came before the player
@@ -314,7 +328,10 @@ mod imp {
 
     /// `with_art`: decoding cover art is the slow part; only do it on track change.
     pub fn now_playing(with_art: bool) -> Option<NowPlaying> {
-        let s = session()?;
+        read(&session()?, with_art)
+    }
+
+    fn read(s: &Session, with_art: bool) -> Option<NowPlaying> {
         let props = s.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
         let title = props.Title().ok()?.to_string();
         if title.is_empty() {
@@ -322,6 +339,7 @@ mod imp {
         }
         let info = s.GetPlaybackInfo().ok();
         let playing = info.as_ref().and_then(|i| i.PlaybackStatus().ok()).is_some_and(|st| st == Status::Playing);
+        let enabled = info.as_ref().and_then(|i| i.Controls().ok()?.IsPlaybackPositionEnabled().ok()).unwrap_or(false);
         let rate = info.and_then(|i| i.PlaybackRate().ok()?.Value().ok()).filter(|r| (0.1..=10.0).contains(r));
         let timeline = s.GetTimelineProperties().ok();
         let secs = |d: windows::Foundation::TimeSpan| d.Duration as f64 / 10_000_000.0;
@@ -346,10 +364,22 @@ mod imp {
             art: if with_art { props.Thumbnail().ok().and_then(|t| art(&t)) } else { None },
             position_s,
             duration_s,
+            can_seek: enabled && position_s.is_some() && duration_s.is_some(),
             rate: rate.filter(|r| *r != 1.0),
             at_ms: None,
             counted_s: position_s.zip(reported).filter(|_| playing).map(|(live, at)| (live - at) / rate.unwrap_or(1.0)),
         })
+    }
+
+    pub fn seek(track: &str, seconds: f64) -> Result<(), String> {
+        let s = session().ok_or("Nothing is playing.")?;
+        let target = read(&s, false).ok_or("Nothing is playing.")?.seek_target(track, seconds)?;
+        let moved = s.TryChangePlaybackPositionAsync((target * 10_000_000.0).round() as i64)
+            .map_err(|e| e.to_string())?.get().map_err(|e| e.to_string())?;
+        if !moved {
+            return Err("The player couldn’t jump to that position.".into());
+        }
+        Ok(())
     }
 
     pub fn control(action: &str) -> Result<(), String> {
@@ -385,6 +415,7 @@ pub fn parse_mac_track(app: &str, out: &str) -> Option<NowPlaying> {
         app: app.to_string(),
         playing: f.get(3).is_some_and(|s| s == "playing"),
         art: Some(text(6)).filter(|u| u.starts_with("https://")),
+        can_seek: num(4).is_some() && num(5).is_some_and(|d| d > 0.0),
         position_s: num(4),
         duration_s: num(5).filter(|d| *d > 0.0),
         ..Default::default()
@@ -441,6 +472,15 @@ mod imp {
             paused.get_or_insert(np);
         }
         paused
+    }
+
+    pub fn seek(track: &str, seconds: f64) -> Result<(), String> {
+        let np = now_playing(false).ok_or("Nothing is playing.")?;
+        let target = np.seek_target(track, seconds)?;
+        let app = PLAYERS.iter().find(|p| p.2 == np.app).map(|p| p.1).ok_or("Nothing is playing.")?;
+        // Integer milliseconds work in regions that use a decimal comma too.
+        let ms = (target * 1000.0) as i64;
+        osascript(&format!("tell application \"{app}\" to set player position to ({ms} / 1000)")).map(|_| ())
     }
 
     pub fn control(action: &str) -> Result<(), String> {
@@ -531,7 +571,14 @@ mod imp {
         let position = whole(all.get("Position")?)?;
         let get = |key| meta.get(key).and_then(|v| text(v)).filter(|t| !t.is_empty());
         let Some(title) = get("xesam:title") else { return Some(None) };
+        let track_id = meta.get("mpris:trackid").and_then(|id| match &**id {
+            Value::ObjectPath(path) => Some(path.to_string()),
+            _ => None,
+        });
         Some(Some(NowPlaying {
+            can_seek: all.get("CanSeek").and_then(|v| bool::try_from(v).ok()) == Some(true)
+                && all.get("CanControl").and_then(|v| bool::try_from(v).ok()) != Some(false),
+            track_id,
             title,
             artist: get("xesam:artist").unwrap_or_default(),
             album: get("xesam:album").unwrap_or_default(),
@@ -591,6 +638,8 @@ mod imp {
         }
         let meta = prop(dest, "Metadata")?;
         let mut np = parse_mpris(&meta)?;
+        np.can_seek = prop(dest, "CanSeek").is_some_and(|s| s.contains("<true>"))
+            && !prop(dest, "CanControl").is_some_and(|s| s.contains("<false>"));
         np.playing = status.contains("Playing");
         np.position_s = prop(dest, "Position").and_then(|p| super::gvariant_int(&p)).map(|us| us as f64 / 1e6);
         np.rate = prop(dest, "Rate").and_then(|r| super::odd_rate(r.trim().strip_prefix("(<")?.split('>').next()?.parse().ok()?));
@@ -599,6 +648,8 @@ mod imp {
 
     fn read(bus: Option<&Connection>, dest: &str, with_art: bool) -> Option<NowPlaying> {
         let mut np = bus.and_then(|b| look(b, dest)).unwrap_or_else(|| ask(dest))?;
+        np.can_seek &= np.track_id.as_deref().is_some_and(|id| id != "/org/mpris/MediaPlayer2/TrackList/NoTrack")
+            && np.duration_s.is_some() && np.position_s.is_some();
         np.app = app_label(dest.trim_start_matches(PREFIX).split('.').next().unwrap_or(""));
         if !with_art {
             np.art = None;
@@ -636,6 +687,24 @@ mod imp {
             paused.get_or_insert((p, np));
         }
         paused
+    }
+
+    pub fn seek(track: &str, seconds: f64) -> Result<(), String> {
+        seek_on(bus().as_ref(), track, seconds)
+    }
+
+    fn seek_on(bus: Option<&Connection>, track: &str, seconds: f64) -> Result<(), String> {
+        let (dest, np) = pick(bus, false).ok_or("Nothing is playing.")?;
+        let us = (np.seek_target(track, seconds)? * 1e6).round() as i64;
+        let id = np.track_id.as_deref().ok_or("Missing track ID.")?;
+        let path = zbus::zvariant::ObjectPath::try_from(id).map_err(|e| e.to_string())?;
+        if let Some(b) = bus {
+            b.call_method(Some(dest.as_str()), "/org/mpris/MediaPlayer2", Some("org.mpris.MediaPlayer2.Player"), "SetPosition", &(path, us))
+                .map_err(|e| e.to_string())?;
+        } else {
+            call(&dest, "org.mpris.MediaPlayer2.Player.SetPosition", &[id, &us.to_string()])?;
+        }
+        Ok(())
     }
 
     pub fn control(action: &str) -> Result<(), String> {
@@ -684,6 +753,7 @@ mod imp {
                 HashMap::from([
                     ("xesam:title".into(), self.title.into()),
                     ("xesam:artist".into(), vec!["Band", "Guest"].into()),
+                    ("mpris:trackid".into(), zbus::zvariant::ObjectPath::try_from("/song/1").unwrap().into()),
                     ("mpris:length".into(), 200_000_000i64.into()),
                     ("mpris:artUrl".into(), "https://example.com/a.png".into()),
                 ])
@@ -695,6 +765,13 @@ mod imp {
             #[zbus(property)]
             fn rate(&self) -> f64 {
                 if self.title == "Later" { 1.0 } else { 2.0 }
+            }
+            #[zbus(property)]
+            fn can_seek(&self) -> bool {
+                self.title != "Later"
+            }
+            fn set_position(&self, track: zbus::zvariant::ObjectPath<'_>, position: i64) {
+                self.pressed.lock().unwrap().push(format!("{track} {position}"));
             }
             fn play_pause(&self) {
                 self.pressed.lock().unwrap().push(format!("{} toggle", self.title));
@@ -729,6 +806,9 @@ mod imp {
             // Says it plays, but not what: it isn't on show, so the buttons leave it alone too.
             let _nameless = player("aaa", "Playing", "");
             control_on(Some(&bus), "toggle").unwrap();
+            let paused = now_playing_on(Some(&bus), false).unwrap();
+            assert!(!paused.can_seek);
+            assert!(seek_on(Some(&bus), &paused.track_key(), 10.0).is_err());
             let playing = player("spotify", "Playing", "It's\nOn \\ \"air\"");
             let np = now_playing_on(Some(&bus), true).unwrap();
             assert_eq!((np.app.as_str(), np.title.as_str(), np.artist.as_str(), np.playing), ("Spotify", "It's On \\ \"air\"", "Band", true));
@@ -737,6 +817,11 @@ mod imp {
             control_on(Some(&bus), "next").unwrap();
             assert_eq!(*pressed.lock().unwrap(), ["Later toggle", "It's\nOn \\ \"air\" next"]);
             assert_eq!(now_playing_on(Some(&bus), false).unwrap().art, None);
+            assert!(np.can_seek);
+            for seconds in [-1.0, 12.5, 300.0] {
+                seek_on(Some(&bus), &np.track_key(), seconds).unwrap();
+            }
+            assert_eq!(&pressed.lock().unwrap()[2..], &["/song/1 0", "/song/1 12500000", "/song/1 200000000"]);
             // One question a look, not one a detail.
             asked.store(0, Ordering::SeqCst);
             look(&bus, &format!("{PREFIX}spotify")).unwrap().unwrap();
@@ -810,17 +895,25 @@ fn parse_mpris(meta: &str) -> Option<NowPlaying> {
         playing: false,
         art: gvariant_str(meta, "mpris:artUrl").filter(|a| !a.is_empty()),
         position_s: None,
+        #[cfg(target_os = "linux")]
+        track_id: regex::Regex::new(r"'mpris:trackid': <objectpath '([^']+)'>").ok()
+            .and_then(|re| Some(re.captures(meta)?.get(1)?.as_str().to_owned())),
         duration_s: length.map(|us| us / 1e6).filter(|d| *d > 0.0),
         ..Default::default()
     })
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-pub use imp::{control, now_playing};
+pub use imp::{control, now_playing, seek};
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn now_playing(_with_art: bool) -> Option<NowPlaying> {
     None
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn seek(_track: &str, _seconds: f64) -> Result<(), String> {
+    Err("media controls aren't available on this system".into())
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -841,6 +934,8 @@ mod tests {
         assert_eq!(np.album, "Album");
         assert_eq!(np.duration_s, Some(215.0));
         assert_eq!(np.art.as_deref(), Some("https://i.scdn.co/image/ab"));
+        #[cfg(target_os = "linux")]
+        assert_eq!(np.track_id.as_deref(), Some("/com/spotify/track/1"));
         assert_eq!(gvariant_int("(<int64 1500000>,)"), Some(1_500_000));
         assert!(parse_mpris("(<@a{sv} {}>,)").is_none());
         let quoted = r#"{'xesam:title': <'C:\\ and \\\'x\' \n2'>}"#;
@@ -877,6 +972,19 @@ mod tests {
             duration_s: Some(300.0),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn seek_needs_the_same_song_and_a_known_end() {
+        let mut song = track("One", 2.0);
+        let key = song.track_key();
+        assert!(song.seek_target(&key, 5.0).is_err());
+        song.can_seek = true;
+        assert!(song.seek_target("Other", 5.0).is_err());
+        assert_eq!(song.seek_target(&key, -1.0), Ok(0.0));
+        assert_eq!(song.seek_target(&key, 310.0), Ok(300.0));
+        song.duration_s = None;
+        assert!(song.seek_target(&key, 5.0).is_err());
     }
 
     #[test]

@@ -351,6 +351,34 @@ await scenario("ticket-next-day", "w=notch", async (page) => {
   return (await page.getByText("Saved in Pictures").count()) ? "yesterday's save is shown on today's ticket" : "";
 });
 
+// The song bar: click, drag (letting go below it), and skip. Each lands once.
+await scenario("song-bar", "w=notch", async (page) => {
+  await openBoard(page, "Now playing");
+  await page.evaluate(() => {
+    const t = window.__TAURI_INTERNALS__, invoke = t.invoke.bind(t);
+    window.__jumps = [];
+    t.invoke = (c, a, o) => (c === "media_seek" && window.__jumps.push(Math.round(a.seconds)), invoke(c, a, o));
+  });
+  const jumps = () => page.evaluate(() => window.__jumps.splice(0));
+  const near = (got, want) => got.length === 1 && Math.abs(got[0] - want) <= 4;
+  const b = await page.getByLabel("Track position").boundingBox();
+  const at = (part) => [b.x + b.width * part, b.y + b.height / 2];
+  await page.mouse.click(...at(0.75));
+  let got = await jumps();
+  if (!near(got, 160)) return `a click at three quarters jumped to ${got}`;
+  await page.mouse.move(...at(0.75));
+  await page.mouse.down();
+  await page.mouse.move(...at(0.5), { steps: 5 });
+  await page.mouse.move(b.x + b.width / 4, b.y + 70, { steps: 5 });
+  if ((await jumps()).length) return "it jumped before the mouse was let go";
+  await page.mouse.up();
+  got = await jumps();
+  if (!near(got, 53)) return `dragging to a quarter jumped to ${got}`;
+  await page.getByLabel("Forward 10 seconds").click();
+  got = await jumps();
+  return near(got, 64) ? "" : `skipping ahead jumped to ${got}`;
+});
+
 await scenario("note-keep-pin", "w=notch", async (page) => {
   await openBoard(page, "Notes");
   const note = page.locator(".note", { hasText: "Launch Friday" });
