@@ -5,8 +5,8 @@ System panel (and a tile on Home). Names, looks and code are Aru's own.
 
 ## Adding or finishing a tool
 
-Every tool already has its two files. Fill them in; nothing else needs
-editing, so threads working on different tools never touch the same file.
+Finishing an existing tool only means filling in its two files. A brand-new tool also needs registering in two shared files (see "Registering a brand-new tool" below), so threads working on different existing tools never touch the same file, but a new-tool thread will touch shared ones.
+
 
 1. **`src/notch/tools/<id>.tsx`** exports `tool: ToolDef` (see `types.ts`).
    Set `status: "ready"` only when it works end to end on every platform in
@@ -54,3 +54,14 @@ Shared files (only if you must): new `windows` crate features in
 - "Build window and keyboard tools": window-layouts, app-sets, key-remapper,
   shortcut-sheet, share-mouse, command-helper, monitor-controls,
   window-hopper.
+## Registering a brand-new tool
+
+Creating the two files above is not enough for a new tool id — it also needs five small edits in two shared files, or it will not compile or will not appear:
+
+1. In `src/notch/tools/index.ts`, import the new tool's `tool` export.
+2. In `src/notch/tools/index.ts`, add it to the `TOOLS` array (its `group` decides where it sits in the grid).
+3. In `src-tauri/src/tools/mod.rs`, declare the new module (`pub mod <id_with_underscores>;`).
+4. In `src-tauri/src/tools/mod.rs`, add a `call` match arm for the new id.
+5. In `src-tauri/src/tools/mod.rs`, add a `start` match arm for the new id (even if `start` currently does nothing, so background work has a hook later).
+
+Skip any of these and the tool either fails to build or silently never shows up. Finishing an existing tool needs none of them — its registration already exists.
