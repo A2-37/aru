@@ -2,7 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Account, type Agent, type CalEvent, type CalStatus, type NowPlaying, type Stats, type Timer, type Unread, type UsageSnapshot, type Weather } from "../lib/api";
 import { useEvent } from "../lib/hooks";
-import { afterSeek, seekTarget, trackKey } from "../lib/seek";
+import { afterSeek, seekTarget, trackKey, SEEK_SETTLES_MS } from "../lib/seek";
 import { livePosition } from "../lib/lyrics";
 import { keepFresh } from "../lib/retry";
 import { summarizeUnread, type MailSummary } from "../lib/mailsummary";
@@ -115,12 +115,16 @@ export function NotchDataProvider({ children }: { children: ReactNode }) {
       if (seek.current === request) await api.mediaSeek(request.track, target);
     });
     writes.current = write.catch(() => {});
+    // What the player last said, also when it was held back as a late reading.
+    const readBack = () => api.mediaNow().then(setMedia);
     try {
       await write;
+      if (seek.current === request) settle.current = window.setTimeout(() => void readBack().catch(() => {}), Math.max(0, request.at + SEEK_SETTLES_MS + 100 - Date.now()));
     } catch (e) {
       if (seek.current !== request) return;
       seek.current = null;
-      setMediaRaw(media);
+      // Not what was on screen: that can be an earlier jump that failed too.
+      await readBack().catch(() => setMediaRaw(media));
       throw e;
     }
   };

@@ -92,22 +92,18 @@ Aru has no account, no server and no telemetry. Remote images in email stay bloc
 
 **The plan can change.** This is a plan, not a promise. Features can move to another version, change or be dropped, and there are no dates.
 
-### 0.3.46 · Out now
+### 0.3.47 · Out now
 
-- **Clearer Mouse helpers.** On Windows the screen no longer turns whitish while click rings are on.
-- **Take your events with you.** Save My events as a file for another calendar app.
-- **Safer answers to your agents.** A double click can't allow a second request by mistake.
-- **19 fixes** from two reviews, for mail, Money, Vault, snippets, the calendar and your keyboard.
+- **Search in Settings.** Type a few words to jump to a setting.
+- **Drag files out of the Shelf.** Drop them back into a folder or another app.
+- **Skip through a song.** Click the song bar to jump to a spot or skip 10 seconds forward or back.
+- **Hide the notch.** Use a shortcut of your choice to hide it and bring it back.
+- **Meeting time left.** See how many minutes are left in your meeting on the pill and Home.
 
 ### Later · No version yet
 
 - **Faster mail.** In iCloud, Yahoo and other app password accounts, emails with big attachments open quickly.
 - **Faster Money setup.** The first sync takes minutes, not hours.
-- **Meeting time left.** See how many minutes are left in your meeting on the pill and Home.
-- **Search in Settings.** Type a few words to jump to a setting.
-- **Drag files out of the Shelf.** Drop them back into a folder or another app.
-- **Skip through a song.** Click the song bar to jump to a spot or skip 10 seconds forward or back.
-- **Hide the notch.** Use a shortcut to hide it, or let it hide in full screen on Mac.
 
 [Want to build something yourself?](https://github.com/aryamthecodebreaker/aru/issues?q=is%3Aopen+label%3A%22good+first+issue%22%2C%22help+wanted%22)
 

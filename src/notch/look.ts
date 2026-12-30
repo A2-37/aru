@@ -4,11 +4,11 @@
  *  Rust reads the same key (`notch::click_to_open`). */
 export const CLICK_OPEN_KEY = "notch.click_open";
 
-/** Keep the original Mac behaviour until the user turns it off. */
+/** "1": the pill stays in sight over a full-screen app instead of tucking
+ *  away. Windows and Linux: a Mac never shows it there. Rust reads the same key
+ *  (`notch::stays_over_fullscreen`) and says where it works
+ *  (`notch::can_stay_over`). */
 export const OVER_FULLSCREEN_KEY = "notch.over_fullscreen";
-export function staysOverFullscreen(value: string | undefined, mac: boolean) {
-  return mac ? value !== "0" : value === "1";
-}
 
 /** "1": a wave of colour flows around the notch. */
 export const WAVE_KEY = "notch.wave";

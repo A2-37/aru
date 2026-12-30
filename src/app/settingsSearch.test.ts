@@ -11,7 +11,8 @@ page.innerHTML = `<section class="group"><div class="group-h"><h2>Water</h2></di
     <button class="btn primary">Sign in with Google</button><label><span class="srow-l">Any other email</span><input placeholder="you@icloud.com"></label></form></section>
   <section class="group"><div class="group-h"><h2>Notch</h2></div>
     <div class="srow"><div class="srow-l">Ticker</div><button class="chip">Next meeting</button></div>
-    <div class="srow"><div class="srow-l">Colour wave</div></div></section>`;
+    <div class="srow"><div class="srow-l">Colour wave</div></div>
+    <div class="srow"><div class="srow-l">Position</div><div class="seg"><button>Left</button><button>Centre</button></div></div></section>`;
 // jsdom has no layout. Give the fixture rows a box.
 for (const row of page.querySelectorAll(".srow, .btn, label")) Object.defineProperty(row, "getClientRects", { value: () => [new DOMRect()] });
 const rows = settingsOnPage(page);
@@ -28,6 +29,7 @@ it("finds what people call things, and ways to add an email", () => {
   expect(names("gmail")).toEqual(["Sign in with Google"]);
   expect(names("sign in")).toEqual(["Sign in with Google"]);
   expect(names("icloud")).toEqual(["Any other email"]);
+  expect(names("center")).toEqual(["Position"]);
   expect(names("next meeting")).toEqual(["Ticker"]);
   expect(names("color")).toEqual(["Colour wave"]);
 });

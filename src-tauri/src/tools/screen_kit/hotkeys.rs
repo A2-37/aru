@@ -122,6 +122,12 @@ pub fn change_hide_key(value: &str, save: impl FnOnce() -> Result<(), String>) -
     result
 }
 
+/// A new choice, unless it's pointer jump's. With one screen that tool is away
+/// and its keys look free, but it takes them back with the second screen.
+fn free(key: Shortcut, jump: Option<Shortcut>) -> Option<Shortcut> {
+    (Some(key) != jump).then_some(key)
+}
+
 fn add_hide(keys: &mut Vec<(Key, Shortcut)>, key: Shortcut) {
     if !keys.iter().any(|(_, other)| *other == key) {
         keys.push((Key::Hide, key));
@@ -136,7 +142,11 @@ fn wanted(app: &AppHandle) -> (Vec<(Key, Shortcut)>, Option<mpsc::Sender<bool>>)
             continue;
         }
         if k == Key::Hide {
-            if let Some(key) = trial.as_ref().map(|t| t.0).or_else(|| parse_shortcut(&shortcut_text(app, k))) {
+            let key = match &trial {
+                Some((key, _)) => free(*key, parse_shortcut(&shortcut_text(app, Key::Jump))),
+                None => parse_shortcut(&shortcut_text(app, k)),
+            };
+            if let Some(key) = key {
                 add_hide(&mut keys, key);
             }
         } else if let Some(key) = parse_shortcut(&shortcut_text(app, k)) {
@@ -162,6 +172,8 @@ fn hide_is_off_by_default_and_cannot_take_a_tools_shortcut() {
     assert_eq!(keys.len(), 1);
     add_hide(&mut keys, parse_shortcut("ctrl+alt+n").unwrap());
     assert_eq!(keys[1].0, Key::Hide);
+    let n = parse_shortcut("ctrl+alt+n").unwrap();
+    assert!(free(n, Some(n)).is_none() && free(n, None).is_some());
 }
 
 /// Which shortcuts registered (others are taken by another app or off).

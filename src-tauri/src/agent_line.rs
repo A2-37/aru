@@ -21,6 +21,9 @@ use crate::agents::{read_reply, read_request};
 pub const HELLO: &str = "/hello";
 /// How long Aru may take to answer a hello. It does so at once.
 const HELLO_WAIT: Duration = Duration::from_secs(5);
+/// How long the other end may take to send its event after that. Longer: on a
+/// busy computer OpenCode or Kilo can be slow to read the answer.
+const EVENT_WAIT: Duration = Duration::from_secs(15);
 
 /// `side` is who proves it: "aru" or "hook". `port` is the hook's end of the line.
 fn told(side: &str, port: u16, hook: &str, aru: &str) -> String {
@@ -72,6 +75,7 @@ pub fn welcome(stream: &mut TcpStream, secret: &str, hello: &HashMap<String, Str
     let mine = word();
     let proof = proof(secret, "aru", port, theirs, &mine);
     write!(stream, "HTTP/1.1 200 OK\r\nX-Aru-Nonce: {mine}\r\nX-Aru-Proof: {proof}\r\nContent-Length: 0\r\n\r\n").ok()?;
+    stream.set_read_timeout(Some(EVENT_WAIT)).ok()?;
     let request = read_request(stream)?;
     proves(request.1.get("x-aru-proof"), secret, "hook", port, theirs, &mine).then_some(request)
 }

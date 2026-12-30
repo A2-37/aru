@@ -1693,7 +1693,7 @@ await scenario("N01-news-opt-in", "w=notch&fresh", async (page) => {
 });
 
 // "Stay on top of full screen": the pill tucks away until it's switched on on
-// Home. On a Mac it has always stayed, so there it stays until switched off.
+// Home. A Mac never shows it over another app's full screen, so doesn't offer it.
 for (const os of ["windows", "linux"]) await check(`over-fullscreen-${os}`, async (page) => {
   const away = () => page.locator(".hang.away").count();
   const full = async (on) => {
@@ -1714,20 +1714,8 @@ for (const os of ["windows", "linux"]) await check(`over-fullscreen-${os}`, asyn
   return (await away()) ? "the pill should stay once switched on" : "";
 }, "w=notch", undefined, SYSTEMS[os]);
 await check("over-fullscreen-mac", async (page) => {
-  const away = () => page.locator(".hang.away").count();
-  const full = async (on) => {
-    await page.evaluate((x) => window.__aruEmit("notch:fullscreen", x), on);
-    await page.waitForTimeout(400);
-  };
-  await full(true);
-  if (await away()) return "tucked away although nobody asked";
-  await full(false);
   await openBoard(page);
-  await page.getByRole("switch", { name: "Stay on top of full screen", checked: true }).click({ timeout: 2000 });
-  await page.evaluate(() => window.__aruEmit("notch:hover", false));
-  await page.waitForTimeout(600);
-  await full(true);
-  return (await away()) ? "" : "the pill should tuck away once switched off";
+  return (await page.getByRole("switch", { name: "Stay on top of full screen" }).count()) ? "a Mac shouldn't offer it" : "";
 }, "w=notch", undefined, SYSTEMS.mac);
 
 // W01: Windows notifications are off on a fresh install; an alert opens the

@@ -18,6 +18,7 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { version } from "../../package.json";
+import { IS_MAC } from "../../src/lib/platform";
 import { dialogOpen, toolAnswers } from "./tools";
 
 // ?fresh: a brand-new install (no settings, accounts or history, tour not done).
@@ -345,7 +346,7 @@ const responses: Record<string, (a: any) => unknown> = {
     current: SETTINGS["notch.screen"] === "desk" ? "desk" : "built-in",
     follow_mouse: true,
     can_hide: true,
-    can_stay_over: true,
+    can_stay_over: !IS_MAC,
     can_hide_key: true,
     hide_key_active: !!SETTINGS["notch.hide_key"] && SETTINGS["notch.hide_key"] !== "off",
   }),

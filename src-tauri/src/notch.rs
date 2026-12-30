@@ -260,7 +260,7 @@ fn keep_out_of_alt_tab(w: &WebviewWindow) {
 }
 
 /// On macOS: float above the menu bar (the pill sits in it, beside the
-/// camera notch), show on every Space and over full-screen apps, and stay
+/// camera notch), show on every Space, and stay
 /// out of Cmd-Tab and Mission Control. AppKit wants this on the main thread.
 #[cfg(target_os = "macos")]
 fn keep_out_of_alt_tab(w: &WebviewWindow) {
@@ -518,21 +518,11 @@ fn fullscreen_app(s: Area) -> bool {
     covers((r.left, r.top, r.right, r.bottom), s)
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn fills_display(window: Area, screen: Area, safe_top: i32) -> bool {
-    let (x, y, w, h) = screen;
-    window == screen || (safe_top > 0 && window == (x, y + safe_top, w, h - safe_top))
-}
-
+// macOS keeps the notch out of another app's full screen by itself (seen on
+// 30 Dec 2026 with 0.3.46, whatever its collection behaviour says).
 #[cfg(target_os = "macos")]
-fn fullscreen_app(screen: &Screen) -> bool {
-    // Core Graphics and screen.area both use points from the main display's
-    // top left. A full-screen Space on the other display doesn't count.
-    crate::tools::wk::mac::stack().iter().any(|w| {
-        let r = &w.rect;
-        w.visible && w.layer == 0 && w.pid != std::process::id() as i32
-            && fills_display((r.x, r.y, r.w, r.h), screen.area, screen.safe_top)
-    })
+fn fullscreen_app(_s: Area) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -1081,19 +1071,15 @@ fn click_to_open(app: &AppHandle) -> bool {
 fn stays_over_fullscreen(app: &AppHandle) -> bool {
     let st = app.state::<crate::AppState>();
     let db = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match crate::db::get_setting(&db, "notch.over_fullscreen").as_deref() {
-        Some("0") => false,
-        Some("1") => true,
-        _ => cfg!(target_os = "macos"),
-    }
+    crate::db::get_setting(&db, "notch.over_fullscreen").as_deref() == Some("1")
 }
 
-/// Whether that setting does anything here.
+/// Whether that setting does anything here. On a Mac it wouldn't: see `fullscreen_app`.
 pub fn can_stay_over() -> bool {
     #[cfg(target_os = "linux")]
     return crate::linux_notch::can_stay_over();
     #[cfg(not(target_os = "linux"))]
-    cfg!(any(windows, target_os = "macos"))
+    cfg!(windows)
 }
 
 /// Whether the pointer resting on the notch opens the board by itself.
@@ -1823,12 +1809,8 @@ fn check_screen(app: &AppHandle, w: &WebviewWindow, inside: bool, fullscreen: &m
             }
         }
     }
-    let on = placed(app).map_or(scr, |p| p.screen);
-    #[cfg(not(target_os = "macos"))]
-    let now = !st.command.load(Ordering::SeqCst) && fullscreen_app(on.area);
-    // Keep the Mac's original hover behaviour until explicitly switched off.
-    #[cfg(target_os = "macos")]
-    let now = !st.command.load(Ordering::SeqCst) && !stays_over_fullscreen(app) && fullscreen_app(&on);
+    let on = placed(app).map_or(scr.area, |p| p.screen.area);
+    let now = !st.command.load(Ordering::SeqCst) && fullscreen_app(on);
     if now != *fullscreen {
         *fullscreen = now;
         *lifts = 0;
@@ -1946,18 +1928,6 @@ mod tests {
         assert!(change_hidden(&hidden, true));
         change_hidden(&hidden, false);
         assert!(!hidden.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn full_screen_is_local_to_the_display_and_allows_for_the_camera() {
-        let built_in = (0, 0, 1512, 982);
-        let other = (-1920, 0, 1920, 1080);
-        assert!(fills_display(other, other, 0));
-        assert!(!fills_display(other, built_in, 32));
-        assert!(fills_display(built_in, built_in, 32));
-        assert!(fills_display((0, 32, 1512, 950), built_in, 32));
-        assert!(!fills_display((0, 32, 1512, 950), built_in, 0));
-        assert!(!fills_display((0, 32, 1512, 900), built_in, 32));
     }
 
     #[test]
@@ -2086,7 +2056,7 @@ mod tests {
         assert_eq!(zoom_from(Some("5")), 1.3);
         assert_eq!(zoom_from(Some("0.1")), 0.8);
         assert_eq!(zoom_from(Some("big")), 1.0);
-        let screen = |w, h, scale| Screen { id: "x".into(), name: "x".into(), main: true, area: (0, 0, w, h), scale, camera: None, safe_top: 0 };
+        let screen = |w, h, scale| Screen { id: "x".into(), name: "x".into(), main: true, area: (0, 0, w, h), scale, camera: None };
         assert_eq!(fit_zoom(1.3, &screen(1920, 1080, 1.0), 0.5), 1.3);
         if !cfg!(target_os = "macos") {
             // The board has to fit a small screen with large text.

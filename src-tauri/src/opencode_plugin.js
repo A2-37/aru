@@ -29,7 +29,8 @@ function tell(event, headers, answer) {
     port = line.localPort
     line.write(`GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Aru-Nonce: ${mine}\r\n\r\n`)
   })
-  const late = setTimeout(() => line.destroy(), 5000)
+  // Long, because a busy computer can keep OpenCode from reading the answer.
+  const late = setTimeout(() => line.destroy(), 15000)
   late.unref?.()
   let got = ""
   let known = false
