@@ -1,0 +1,64 @@
+name: Try the update with agents connected
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [scripts/try-update.mjs, .github/workflows/try-update.yml]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      # Quick to build, but behaves as a released Aru does at start.
+      CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save playwright-core@1
+      - run: npm install -g @anthropic-ai/claude-code opencode-ai
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Build
+        shell: bash
+        run: |
+          echo '{"version":"0.3.47"}' > new.json
+          npx tauri build --debug --bundles ${{ runner.os == 'Windows' && 'nsis' || 'app' }} --config new.json
+      - name: Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install pillow
+          gh release download v0.3.46 --pattern '*_x64-setup.exe' --output old.exe
+          $p = Start-Process ./old.exe -ArgumentList '/S' -Wait -PassThru; "old installer: $($p.ExitCode)"
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v aru.exe /t REG_SZ /d "--remote-debugging-port=9333" /f
+          node scripts/try-update.mjs (Get-Item src-tauri/target/debug/bundle/nsis/*_0.3.47_x64-setup.exe).FullName
+          exit $LASTEXITCODE
+      - name: Mac
+        if: runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.3.46 --pattern '*_universal.dmg' --output /tmp/aru.dmg
+          hdiutil attach -nobrowse -mountpoint /tmp/aru-dmg /tmp/aru.dmg
+          cp -R /tmp/aru-dmg/Aru.app /Applications/
+          hdiutil detach /tmp/aru-dmg
+          swiftc -O -o /tmp/mac-find scripts/verify/mac-find.swift
+          node scripts/try-update.mjs "$PWD/src-tauri/target/debug/bundle/macos/Aru.app"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: try-${{ matrix.os }}
+          path: shots
