@@ -340,10 +340,10 @@ mod tests {
 
     #[test]
     fn the_plugin_knows_where_aru_is() {
-        let js = plugin(ID, Path::new("C:\\Users\\me\\AppData\\Roaming\\dev.aru.app\\agents.token"));
-        assert!(js.contains(r#""C:\\Users\\me\\AppData\\Roaming\\dev.aru.app\\agents.token""#));
+        let js = plugin(ID, Path::new("C:\\Users\\me\\AppData\\Roaming\\dev.aru.app\\agents.key"));
+        assert!(js.contains(r#""C:\\Users\\me\\AppData\\Roaming\\dev.aru.app\\agents.key""#));
         assert!(js.contains("= 47615") && js.contains("POST /opencode ") && !js.contains("ARU_"));
-        let js = plugin(KILO, Path::new("/data/agents.token"));
+        let js = plugin(KILO, Path::new("/data/agents.key"));
         assert!(js.contains("\"Approve Kilo from the notch\"") && js.contains("POST /kilo ") && !js.contains("ARU_"));
     }
 }
