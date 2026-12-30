@@ -18,7 +18,6 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { version } from "../../package.json";
-import { IS_MAC } from "../../src/lib/platform";
 import { dialogOpen, toolAnswers } from "./tools";
 
 // ?fresh: a brand-new install (no settings, accounts or history, tour not done).
@@ -332,6 +331,11 @@ const responses: Record<string, (a: any) => unknown> = {
   settings_all: () => SETTINGS,
   settings_set: (a) => { SETTINGS[a.key] = a.value; void emit("settings:changed", [a.key, a.value]); return null; },
   snippets_access: ({ ask }) => ask || new URLSearchParams(location.search).get("access") !== "no",
+  waiting_alerts: () => [],
+  notch_shortcut: ({ value }) => {
+    SETTINGS["notch.hide_key"] = value;
+    void emit("settings:changed", ["notch.hide_key", value]);
+  },
   screens_info: () => ({
     screens: [
       { id: "built-in", name: "Built-in screen", main: true },
@@ -340,7 +344,9 @@ const responses: Record<string, (a: any) => unknown> = {
     current: SETTINGS["notch.screen"] === "desk" ? "desk" : "built-in",
     follow_mouse: true,
     can_hide: true,
-    can_stay_over: !IS_MAC,
+    can_stay_over: true,
+    can_hide_key: true,
+    hide_key_active: !!SETTINGS["notch.hide_key"] && SETTINGS["notch.hide_key"] !== "off",
   }),
   autostart_get: () => true,
   google_client_ready: () => (window as any).__aruKeyDownloaded || (!FRESH && !(window as any).__aruNoGoogleKey),
