@@ -42,9 +42,12 @@ async function close() {
 async function press(words, s) {
   await until(s, `"${words}" on screen`, () => {
     run("screencapture", ["-x", "/tmp/now.png"]);
-    const at = run("/tmp/mac-find", ["/tmp/now.png", words]).split(/\s+/);
-    ui("click", ...at);
-    return true;
+    const click = (w) => ui("click", ...run("/tmp/mac-find", ["/tmp/now.png", w]).split(/\s+/));
+    try { click(words); return true; } catch (e) {
+      // The mouse was on the notch before the agent asked: it's open on Home, one click away.
+      if (words === "Allow once") { click("Needs you"); console.log("opened from Home's Needs you"); }
+      throw e;
+    }
   });
 }
 /** Waits for the request on the notch and presses Allow once. */
