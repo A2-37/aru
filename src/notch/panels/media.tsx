@@ -20,6 +20,7 @@ import {
   type IconType,
 } from "../../ui/icons";
 import { useEffect, useRef, useState } from "react";
+import { seekTarget, trackKey } from "../../lib/seek";
 import { api, errText, type Mixer } from "../../lib/api";
 import { clock } from "../../lib/format";
 import { useNow, useSettings } from "../../lib/hooks";
@@ -33,8 +34,48 @@ import { IS_LINUX, IS_MAC } from "../../lib/platform";
 
 // ------------------------------------------------------------------ now playing
 
+function SongBar({ position, duration, jump }: { position: number; duration: number; jump: (seconds: number) => void }) {
+  const dragging = useRef(false);
+  const [preview, setPreview] = useState<number | null>(null);
+  const value = preview ?? position;
+  return (
+    <div className="np-progress">
+      <span className="num">{clock(value * 1000)}</span>
+      <input className="np-bar" type="range" min={0} max={duration} step="any" value={value}
+        aria-label="Track position" aria-valuetext={`${clock(value * 1000)} of ${clock(duration * 1000)}`}
+        style={{ "--fill": `${value / duration * 100}%` } as React.CSSProperties}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          // The Linux notch needs to request the keyboard for the arrow keys.
+          if (IS_LINUX) void api.notchTyping().catch(() => {});
+          e.currentTarget.setPointerCapture(e.pointerId);
+          dragging.current = true;
+        }}
+        onChange={(e) => dragging.current ? setPreview(e.currentTarget.valueAsNumber) : jump(e.currentTarget.valueAsNumber)}
+        onPointerUp={(e) => {
+          if (dragging.current) jump(e.currentTarget.valueAsNumber);
+          dragging.current = false;
+          setPreview(null);
+        }}
+        onLostPointerCapture={() => {
+          dragging.current = false;
+          setPreview(null);
+        }}
+        onKeyDown={(e) => {
+          const by = ["ArrowLeft", "ArrowDown"].includes(e.key) ? -1 : ["ArrowRight", "ArrowUp"].includes(e.key) ? 1 : 0;
+          if (by) {
+            e.preventDefault();
+            jump(value + by);
+          }
+        }}
+      />
+      <span className="num">{clock(duration * 1000)}</span>
+    </div>
+  );
+}
+
 export function MediaPanel() {
-  const { media, controlMedia } = useNotch();
+  const { media, controlMedia, seekMedia } = useNotch();
   const { s, set } = useSettings();
   const now = useNow(1000);
   const [controlError, setControlError] = useState<string | null>(null);
@@ -63,6 +104,12 @@ export function MediaPanel() {
     );
   }
   const dur = media.duration_s ?? 0;
+  const seekable = seekTarget(media, pos ?? 0) != null;
+  const jump = (seconds: number) => {
+    setControlError(null);
+    void seekMedia(seconds).catch((e) => setControlError(errText(e)));
+  };
+  const skip = (by: number) => jump((livePosition(media, Date.now()) ?? 0) + by);
   return (
     <div className={`np ${lyrics || asking ? "with-lyrics" : ""}`}>
       {media.art ? <img className="np-art" src={media.art} alt={`Cover of ${media.album || media.title}`} /> : <div className="np-art art-blank"><Music /></div>}
@@ -70,7 +117,9 @@ export function MediaPanel() {
         <Led text={media.title} dot={lyrics || asking ? 3 : 4} label={media.title} />
         <p className="np-artist truncate">{media.artist || "Unknown artist"}</p>
         <p className="faint truncate">{[media.album, media.app].filter(Boolean).join(" · ")}</p>
-        {pos != null && dur > 0 && (
+        {seekable && pos != null ? (
+          <SongBar key={trackKey(media)} position={pos} duration={dur} jump={jump} />
+        ) : pos != null && dur > 0 && (
           <div className="np-progress">
             <span className="num">{clock(pos * 1000)}</span>
             <div className="np-bar" role="progressbar" aria-valuenow={Math.round(pos)} aria-valuemax={Math.round(dur)} aria-label="Track position">
@@ -83,9 +132,11 @@ export function MediaPanel() {
           <button className="icon-btn lg" aria-label="Previous" onClick={() => control("prev")}>
             <SkipBack />
           </button>
+          {seekable && <button className="icon-btn lg num" aria-label="Back 10 seconds" onClick={() => skip(-10)}>−10</button>}
           <button className="np-play" aria-label={media.playing ? "Pause" : "Play"} onClick={() => control("toggle")}>
             {media.playing ? <Pause solid /> : <Play solid />}
           </button>
+          {seekable && <button className="icon-btn lg num" aria-label="Forward 10 seconds" onClick={() => skip(10)}>+10</button>}
           <button className="icon-btn lg" aria-label="Next" onClick={() => control("next")}>
             <SkipForward />
           </button>

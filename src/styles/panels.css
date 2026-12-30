@@ -295,6 +295,19 @@ button.dropzone:hover {
   background: var(--rule-2);
   overflow: hidden;
 }
+input.np-bar[type="range"] {
+  min-width: 0;
+  margin: -8px 0;
+  cursor: pointer;
+  touch-action: none;
+  overflow: visible;
+}
+input.np-bar[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--amber) var(--fill), var(--rule-2) var(--fill));
+}
+input.np-bar[type="range"]::-webkit-slider-thumb {
+  background: var(--amber);
+}
 .np-bar i {
   position: absolute;
   inset: 0 auto 0 0;

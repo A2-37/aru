@@ -468,7 +468,7 @@ const responses: Record<string, (a: any) => unknown> = {
     { id: 6, text: "Glance first. Click second.", at: S - 7000, pinned: false },
   ],
   clip_clean: () => null,
-  media_now: () => ({ title: "Golden Hour Drive", artist: "Lumen Tide", album: "Coastline", app: "Spotify", playing: true, art: mediaArt, position_s: 84, duration_s: 214 }),
+  media_now: () => ({ title: "Golden Hour Drive", artist: "Lumen Tide", album: "Coastline", app: "Spotify", playing: true, art: mediaArt, position_s: 84, duration_s: 214, can_seek: true }),
   ticket_save: () => "C:\\Users\\you\\Pictures\\Aru day ticket.png",
   screentime_day: () => [
     { app: "code", name: "Code editor", seconds: 10200 },
@@ -679,8 +679,17 @@ Object.assign(responses, {
     const found = m.title === "Golden Hour Drive";
     return { title: m.title, artist: m.artist, status: found ? "found" : "missing", synced: found ? words.map((w, i) => at(i) + w).join("\n") : null, plain: found ? words.join("\n") : null };
   },
+  media_seek: (a: any) => {
+    const m = { ...responses.media_now!(null) as any, position_s: a.seconds, at_ms: Date.now() };
+    responses.media_now = () => ({ ...m });
+    void emit("media:changed", { ...m });
+    return null;
+  },
   media_control: (a: any) => {
     const m = responses.media_now!(null) as any;
+    const now = Date.now();
+    if (m.playing && m.at_ms != null) m.position_s = Math.min(m.duration_s, m.position_s + (now - m.at_ms) / 1000);
+    m.at_ms = now;
     if (a.action === "toggle") m.playing = !m.playing;
     responses.media_now = () => ({ ...m });
     void emit("media:changed", { ...m });

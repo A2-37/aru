@@ -663,6 +663,7 @@ pub fn run() {
             commands::clip_clear,
             commands::media_now,
             commands::media_control,
+            commands::media_seek,
             lyrics::lyrics_now,
             commands::screentime_clear,
             commands::screentime_day,

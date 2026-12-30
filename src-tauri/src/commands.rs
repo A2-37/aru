@@ -1087,6 +1087,11 @@ pub async fn media_control(action: String) -> R<()> {
     tokio::task::spawn_blocking(move || media::control(&action)).await.map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn media_seek(track: String, seconds: f64) -> R<()> {
+    tokio::task::spawn_blocking(move || media::seek(&track, seconds)).await.map_err(|e| e.to_string())?
+}
+
 // --------------------------------------------------------------- screentime
 
 /// Write what the screen-time loop has counted since its last write.

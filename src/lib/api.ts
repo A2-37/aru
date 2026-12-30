@@ -147,6 +147,7 @@ export type ClaudeStats = {
 
 export type Clip = { id: number; text: string; at: number /* secs */; pinned: boolean };
 export type NowPlaying = {
+  can_seek?: boolean;
   title: string;
   artist: string;
   album: string;
@@ -436,6 +437,7 @@ export const api = {
   mediaNow: () => call<NowPlaying | null>("media_now"),
   /** Lyrics for what's playing; fails while they're off (`lyrics.on`). */
   lyrics: () => call<import("./lyrics").Lyrics | null>("lyrics_now"),
+  mediaSeek: (track: string, seconds: number) => call<void>("media_seek", { track, seconds }),
   mediaControl: (action: "toggle" | "next" | "prev") => call<void>("media_control", { action }),
 
   screentimeDay: (day: string) => call<AppTime[]>("screentime_day", { day }),
