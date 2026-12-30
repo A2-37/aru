@@ -1,6 +1,7 @@
 //! Aru: a hover notch (Numa-style) plus mail, calendar, money, AI usage and
 //! an Obsidian vault. All logic lives in Rust; the UI calls `commands`.
 
+pub mod agent_line;
 pub mod agents;
 pub mod agent_apps;
 pub mod claude_sessions;
