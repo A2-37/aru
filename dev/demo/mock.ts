@@ -331,8 +331,9 @@ const responses: Record<string, (a: any) => unknown> = {
   settings_all: () => SETTINGS,
   settings_set: (a) => { SETTINGS[a.key] = a.value; void emit("settings:changed", [a.key, a.value]); return null; },
   snippets_access: ({ ask }) => ask || new URLSearchParams(location.search).get("access") !== "no",
-  waiting_alerts: () => [],
+  waiting_alerts: ({ clear }) => (clear ? ((window as any).__aruWaiting = []) : (window as any).__aruWaiting ?? []),
   notch_shortcut: ({ value }) => {
+    if (value === (window as any).__aruTakenKey) throw "That shortcut is already taken. Pick another.";
     SETTINGS["notch.hide_key"] = value;
     void emit("settings:changed", ["notch.hide_key", value]);
   },
