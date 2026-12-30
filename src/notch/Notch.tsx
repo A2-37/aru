@@ -632,7 +632,7 @@ function Pill({ frozen = false, resting = false, level }: { frozen?: boolean; re
   const d = useNotch();
   const { s } = useSettings();
   const message = s["message.on"] === "1" && s["message.text"] ? s["message.text"] : null;
-  // The readings change every second; your own message stands in for them.
+  // The readings change every second; your own message stands in for them,
   // and while frozen nobody is watching them move.
   const now = useNow(message || frozen ? 60_000 : 1000);
   const [enabled] = useJsonSetting<TickerKey[]>("ticker.items", [...TICKER_KEYS]);
