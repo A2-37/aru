@@ -38,6 +38,8 @@ function SongBar({ position, duration, jump }: { position: number; duration: num
   const dragging = useRef(false);
   const [preview, setPreview] = useState<number | null>(null);
   const value = preview ?? position;
+  const latest = useRef(jump);
+  latest.current = jump;
   return (
     <div className="np-progress">
       <span className="num">{clock(value * 1000)}</span>
@@ -48,19 +50,22 @@ function SongBar({ position, duration, jump }: { position: number; duration: num
           if (e.button !== 0) return;
           // The Linux notch needs to request the keyboard for the arrow keys.
           if (IS_LINUX) void api.notchTyping().catch(() => {});
-          e.currentTarget.setPointerCapture(e.pointerId);
           dragging.current = true;
+          // Letting go can happen anywhere. Not by capturing the pointer: in
+          // WebKit (Mac, Linux) that keeps the slider from following it.
+          const bar = e.currentTarget;
+          const end = (up: PointerEvent) => {
+            window.removeEventListener("pointerup", end);
+            window.removeEventListener("pointercancel", end);
+            dragging.current = false;
+            // Gone when the song changed or the board closed meanwhile.
+            if (up.type === "pointerup" && bar.isConnected) latest.current(bar.valueAsNumber);
+            setPreview(null);
+          };
+          window.addEventListener("pointerup", end);
+          window.addEventListener("pointercancel", end);
         }}
         onChange={(e) => dragging.current ? setPreview(e.currentTarget.valueAsNumber) : jump(e.currentTarget.valueAsNumber)}
-        onPointerUp={(e) => {
-          if (dragging.current) jump(e.currentTarget.valueAsNumber);
-          dragging.current = false;
-          setPreview(null);
-        }}
-        onLostPointerCapture={() => {
-          dragging.current = false;
-          setPreview(null);
-        }}
         onKeyDown={(e) => {
           const by = ["ArrowLeft", "ArrowDown"].includes(e.key) ? -1 : ["ArrowRight", "ArrowUp"].includes(e.key) ? 1 : 0;
           if (by) {
