@@ -92,6 +92,13 @@ async function claude(n, what) {
   await allow(n);
   ok((await end) === 0, what);
 }
+/** What the hook itself does, without an agent: how long, what it says. */
+function bare(n, name = "UserPromptSubmit") {
+  const began = Date.now();
+  const r = spawnSync(exe, ["--aru-hook"], { input: JSON.stringify({ hook_event_name: name, session_id: "bare" + n, cwd: oc, prompt: "x" }), encoding: "utf8", timeout: 20000 });
+  console.log(`bare ${n}: exit ${r.status} ${r.signal ?? ""} ${Date.now() - began} ms out ${JSON.stringify(r.stdout)} err ${JSON.stringify(r.stderr)}`);
+}
+async function part(what, fn) { try { await fn(what); } catch (e) { ok(false, `${what}: ${e.message.split("\n")[0]}`); shot("stuck-" + what.replace(/\W+/g, "-")); } if (existsSync("/tmp/claude-debug.txt")) { console.log(run("sh", ["-c", "grep -i -E 'hook|permission' /tmp/claude-debug.txt | cut -c1-400 | tail -40; rm /tmp/claude-debug.txt"])); } }
 async function codex(what) {
   const line = JSON.parse(readFileSync(join(H, ".codex/hooks.json"), "utf8")).hooks.PermissionRequest[0].hooks[0].command;
   const p = spawn(line, { shell: win ? "powershell.exe" : "/bin/sh", stdio: ["pipe", "pipe", "inherit"] });
@@ -130,11 +137,14 @@ try {
   await open();
   ok(existsSync(join(data, "agents.key")) && readFileSync(join(cfg, "plugins/aru.js"), "utf8").includes("X-Aru-Proof"), "new secret and plugin in place");
   files.forEach((f, i) => ok(readFileSync(f, "utf8") === was[i], `unchanged: ${f}`));
+  for (let i = 0; i < 4; i++) bare(i);
+  await part("Claude Code, first after it", (w) => claude("claude-first", w));
+  await part("Codex's hook, first", codex);
   await opencode(8401, "b", "OpenCode open since before the update");
   serve(8402);
   await opencode(8402, "c", "OpenCode opened after it");
-  await claude("claude-new", "Claude Code after it");
-  await codex("Codex's hook from 0.3.46");
+  for (const n of [1, 2, 3]) await part(`Claude Code after it ${n}`, (w) => claude("claude-new" + n, w));
+  await part("Codex's hook from 0.3.46", codex);
 } catch (e) { ok(false, e.stack); try { shot("stuck"); } catch {} }
 console.log(readFileSync(join(data, "aru.log"), "utf8").slice(-2500));
 console.log("bad:", bad);

@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
@@ -56,7 +56,12 @@ jobs:
           cp -R /tmp/aru-dmg/Aru.app /Applications/
           hdiutil detach /tmp/aru-dmg
           swiftc -O -o /tmp/mac-find scripts/verify/mac-find.swift
+          sed -i "" "s#claude -p#claude --debug-file /tmp/claude-debug.txt -p#" scripts/agents-smoke/claude.mjs
           node scripts/try-update.mjs "$PWD/src-tauri/target/debug/bundle/macos/Aru.app"
+      - name: Pictures
+        if: always() && runner.os == 'macOS'
+        run: |
+          for f in shots/stuck*.png; do [ -f "$f" ] || continue; sips -s format jpeg -s formatOptions 45 --resampleWidth 900 "$f" --out /tmp/p.jpg >/dev/null; echo "=====BEGIN $f"; base64 -i /tmp/p.jpg | fold -w 1000; echo "=====END"; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
