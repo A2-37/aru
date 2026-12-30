@@ -4,6 +4,9 @@ Notable changes are summarized here. See the linked release notes for details.
 
 ## [Unreleased]
 
+- **Events that last several days** show under **Today** in the notch's calendar while they're still going on, not under the day they began. Thanks to @himashuraj2004.
+- **Less work while you're away.** The pill reads its clock less often when nobody is at the computer or a full-screen app covers it. Thanks to @vaibhavkumar-in.
+
 ## [0.3.47](docs/releases/v0.3.47.md)
 
 - **Search in Settings.** Type a few words at the top of Settings and pick a result to jump to it.
