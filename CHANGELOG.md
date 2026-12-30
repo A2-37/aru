@@ -16,6 +16,7 @@ Notable changes are summarized here. See the linked release notes for details.
 - **More private.** Web pictures in notes load only when you ask, pictures in notes and emails load over a secure connection only, and on Mac and Linux only you can open Aru's data folder. Thanks to @Nitjsefnie for the emails.
 - **Coding agents and Aru check each other first.** On a computer you share, your agents' requests go only to your own Aru. Nothing to set up again.
 - **Join opens only real meeting sites.** A link that merely looks like Meet, Zoom or Teams no longer gets the button.
+- **On Linux**, Aru no longer crashes now and then while starting.
 - **The stopwatch** no longer reads a second too high, and in notes the right task gets ticked beside a code sample.
 
 ## [0.3.46](docs/releases/v0.3.46.md)

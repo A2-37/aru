@@ -230,7 +230,13 @@ const FILL: f64 = 0.94;
 /// on (a 13" laptop, or a screen that went away), so its title bar and
 /// buttons are never off the edge.
 fn fit_on_screen(w: &tauri::WebviewWindow) {
-    let monitor = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    let its = |w: &tauri::WebviewWindow| w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    #[cfg(target_os = "linux")]
+    let w2 = w.clone();
+    #[cfg(target_os = "linux")]
+    let monitor = screens::on_main(w.app_handle(), move |_| its(&w2)).flatten();
+    #[cfg(not(target_os = "linux"))]
+    let monitor = its(w);
     let (Some(m), Ok(pos), Ok(size)) = (monitor, w.outer_position(), w.outer_size()) else { return };
     let area = m.work_area();
     let (ax, ay, aw, ah) = (area.position.x, area.position.y, area.size.width as i32, area.size.height as i32);

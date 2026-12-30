@@ -27,7 +27,7 @@ launch() {
   setsid "$aru" --background >"$lab/out.log" 2>&1 & app=$!
   pids+=("-$app") # with all it starts
   for _ in $(seq 120); do [ "$(grep -c 'started in' "$data/aru.log" 2>/dev/null)" -ge "$1" ] 2>/dev/null && return; sleep 0.5; done
-  echo "FAIL  Aru didn't start"; tail -20 "$lab/out.log" "$data/aru.log"; exit 1
+  echo "FAIL  Aru didn't start"; tail -n 20 "$lab/out.log" "$data/aru.log"; exit 1
 }
 launch 1
 kill -- "-$app"; sleep 2

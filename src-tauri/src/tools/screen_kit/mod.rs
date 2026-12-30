@@ -190,9 +190,11 @@ pub fn monitors() -> Vec<Mon> {
         return m;
     }
     let Some(app) = app() else { return Vec::new() };
-    let mons: Vec<Mon> = app
-        .available_monitors()
-        .unwrap_or_default()
+    #[cfg(target_os = "linux")]
+    let seen = crate::screens::on_main(app, |a| a.available_monitors().unwrap_or_default()).unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let seen = app.available_monitors().unwrap_or_default();
+    let mons: Vec<Mon> = seen
         .iter()
         .map(|m| {
             let (p, z, sf) = (m.position(), m.size(), m.scale_factor());
